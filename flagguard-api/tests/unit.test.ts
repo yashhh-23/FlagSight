@@ -1,0 +1,779 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { pathToFileURL } from 'node:url';
+import {
+  formatFlagsmithAuthHeader,
+  getFeatureVariants,
+  buildOverrideUrl,
+  parseAndValidateRemoteRepoUrl,
+  calculateHealthScore,
+  classifyFlags,
+  matchesGitignore,
+  validateRemoteConfigValue,
+} from '@flagsight/core';
+import { TsAstScanner } from '../src/services/scanners/tsAstScanner';
+import { generateAstCleanupPatchForContent } from '../src/services/scanners/astCleanup';
+import { RegexScanner } from '../src/services/scanners/regexScanner';
+import { isForbiddenIp, validateTargetHost } from '../src/services/variantLens';
+import { Semaphore, jobQueue, JobQueueService } from '../src/services/jobQueue';
+import { validateDriftPayload, validateLensPayload } from '../src/middleware/security';
+import { HistoryStoreService } from '../src/services/historyStore';
+import { FlagsmithClientService, FlagsmithApiError } from '../src/services/flagsmithClient';
+import { DriftScannerService } from '../src/services/driftScanner';
+import axios from 'axios';
+
+test('formatFlagsmithAuthHeader distinguishes DRF Token vs Organisation Api-Key', () => {
+  const drfToken = 'b081f82613659d3e262ec89fad9ea0e9350ad298';
+  assert.equal(formatFlagsmithAuthHeader(drfToken), `Token ${drfToken}`);
+  assert.equal(formatFlagsmithAuthHeader('org-key-xyz'), 'Api-Key org-key-xyz');
+  assert.equal(formatFlagsmithAuthHeader('Bearer abc'), 'Bearer abc');
+});
+
+test('getFeatureVariants & buildOverrideUrl handle multivariate and hash routes', () => {
+  assert.deepEqual(getFeatureVariants(undefined), ['false', 'true']);
+  assert.deepEqual(
+    getFeatureVariants({
+      type: 'MULTIVARIATE',
+      initial_value: 'default',
+      multivariate_options: [{ string_value: 'bad_contrast' }, { string_value: 'default' }],
+    }),
+    ['default', 'bad_contrast']
+  );
+  const url = buildOverrideUrl('http://localhost:3001/#/checkout', 'checkout_theme', 'bad_contrast');
+  assert.equal(url, 'http://localhost:3001/?__fg_flag=checkout_theme&__fg_val=bad_contrast#/checkout');
+});
+
+test('TsAstScanner resolves const bindings, ignores comments/regexes, and tracks multi-line useFlags', () => {
+  const scanner = new TsAstScanner();
+  const code = `
+    const CHECKOUT_FLAG = 'checkout_theme';
+    const re = /https?:\\/\\//i;
+    // flagsmith.hasFeature('commented_out')
+    const url = "https://example.com"; flagsmith.hasFeature('after_url', getDefault());
+    flagsmith.getValue(CHECKOUT_FLAG);
+    const flags = useFlags([
+      'flag_a',
+      'flag_b',
+    ]);
+    flagsmith.hasFeature(\`ff_\${env}\`);
+    flagsmith.hasFeature(dynamicVar);
+  `;
+
+  const out = scanner.scan('sample.ts', 'sample.ts', code);
+  const keys = out.references.map((r) => r.flagKey);
+  assert.deepEqual(keys, ['after_url', 'checkout_theme', 'flag_a', 'flag_b']);
+  assert.equal(out.references[2].lineNumber, 8);
+  assert.equal(out.references[3].lineNumber, 9);
+  assert.equal(out.dynamicReferences.length, 2);
+  assert.equal(out.dynamicReferences[0].patternType, 'dynamic_template_literal');
+  assert.equal(out.dynamicReferences[1].patternType, 'dynamic_variable');
+});
+
+test('RegexScanner preserves Python #hex strings and strips comments', () => {
+  const scanner = new RegexScanner();
+  const pyCode = `color = "#fff"; x = flagsmith.is_feature_enabled("py_flag") # flagsmith.is_feature_enabled("ignored")\n`;
+  const out = scanner.scan('app.py', 'app.py', pyCode);
+  assert.deepEqual(
+    out.references.map((r) => r.flagKey),
+    ['py_flag']
+  );
+});
+
+test('SSRF protection blocks metadata IPs, IPv6 private/loopback, 0.0.0.0, non-HTTP schemes, internal hostnames, and forbidden local ports', async () => {
+  // IPv4 private / loopback / metadata
+  assert.equal(isForbiddenIp('169.254.169.254'), true);
+  assert.equal(isForbiddenIp('10.0.0.5'), true);
+  assert.equal(isForbiddenIp('172.17.0.2'), true);
+  assert.equal(isForbiddenIp('0.0.0.0'), true);
+  assert.equal(isForbiddenIp('8.8.8.8'), false);
+
+  // IPv6 loopback / private / link-local / IPv4-mapped
+  assert.equal(isForbiddenIp('::1'), true);
+  assert.equal(isForbiddenIp('fc00::1'), true);
+  assert.equal(isForbiddenIp('fe80::1'), true);
+  assert.equal(isForbiddenIp('::ffff:127.0.0.1'), true);
+
+  // Non-HTTP schemes
+  await assert.rejects(() => validateTargetHost(new URL('file:///etc/passwd')), /SSRF|protocol/i);
+  await assert.rejects(() => validateTargetHost(new URL('ftp://example.com/file')), /SSRF|protocol/i);
+
+  // Blocked hosts & IPs
+  await assert.rejects(() => validateTargetHost(new URL('http://169.254.169.254/latest/meta-data/')), /SSRF/);
+  await assert.rejects(() => validateTargetHost(new URL('http://0.0.0.0:3001')), /SSRF/);
+  await assert.rejects(() => validateTargetHost(new URL('http://[fe80::1]:3001')), /SSRF/);
+  await assert.rejects(() => validateTargetHost(new URL('http://[fc00::1]:3001')), /SSRF/);
+  await assert.rejects(() => validateTargetHost(new URL('http://[::1]:4000')), /SSRF/);
+  await assert.rejects(() => validateTargetHost(new URL('http://postgres:5432')), /SSRF/);
+  await assert.rejects(() => validateTargetHost(new URL('http://flagsmith:8000/admin/')), /SSRF/);
+  await assert.rejects(() => validateTargetHost(new URL('http://localhost:4000/api/health')), /SSRF/);
+  await validateTargetHost(new URL('http://localhost:3001'));
+  await validateTargetHost(new URL('http://demo-app:3001'));
+});
+
+test('Semaphore enforces global concurrency cap', async () => {
+  const sem = new Semaphore(2);
+  let active = 0;
+  let maxSeen = 0;
+  await Promise.all(
+    [1, 2, 3, 4, 5].map(() =>
+      sem.run(async () => {
+        active++;
+        maxSeen = Math.max(maxSeen, active);
+        await new Promise((r) => setTimeout(r, 15));
+        active--;
+      })
+    )
+  );
+  assert.equal(maxSeen, 2);
+});
+
+test('validateDriftPayload rejects NaN and negative staleDaysThreshold', () => {
+  assert.throws(() => validateDriftPayload({ projectId: 1, staleDaysThreshold: 'abc' }), /staleDaysThreshold/);
+  assert.throws(() => validateDriftPayload({ projectId: 1, staleDaysThreshold: -5 }), /staleDaysThreshold/);
+  const ok = validateDriftPayload({ projectId: 1, staleDaysThreshold: '30' });
+  assert.equal(ok.staleDaysThreshold, 30);
+});
+
+test('TsAstScanner resolves object-literal props, block scopes, and ignores unrelated form.getValue() even with flagsmith import', () => {
+  const scanner = new TsAstScanner();
+  const code = `
+    import flagsmith from 'flagsmith';
+    const FLAGS = { CHECKOUT: 'checkout_theme' };
+    function fnA() {
+      const LOCAL = 'flag_one';
+      flagsmith.hasFeature(LOCAL);
+    }
+    function fnB() {
+      const LOCAL = 'flag_two';
+      flagsmith.hasFeature(LOCAL);
+      flagsmith.hasFeature(FLAGS.CHECKOUT);
+    }
+    function unrelatedForm(form: any, map: any) {
+      map.getValue('id');
+      return form.getValue('email');
+    }
+  `;
+  const out = scanner.scan('scoped.ts', 'scoped.ts', code);
+  assert.deepEqual(
+    out.references.map((r) => r.flagKey),
+    ['flag_one', 'flag_two', 'checkout_theme']
+  );
+});
+
+test('jobQueue.emitVariantResult increments progress monotonically regardless of completion order', () => {
+  const job = jobQueue.createJob('lens', 2);
+  const dummyReport = (variant: string) => ({
+    variant,
+    url: 'http://localhost:3001',
+    passed: true,
+    score: 100,
+    violationsGrouped: { critical: [], serious: [], moderate: [], minor: [] },
+    totalViolations: 0,
+    consoleErrors: [],
+    uncaughtExceptions: [],
+    iframeBlocked: false,
+    screenshotBase64: null,
+  });
+
+  // Variant 1 finishes before Variant 0
+  jobQueue.emitVariantResult(job.id, dummyReport('true'), 1, 2);
+  assert.equal(jobQueue.getJob(job.id)?.progress, 1);
+  jobQueue.emitVariantResult(job.id, dummyReport('false'), 0, 2);
+  assert.equal(jobQueue.getJob(job.id)?.progress, 2);
+});
+
+test('@flagsight/core unified drift classification, health score, and repo URL validation', () => {
+  // Test parseAndValidateRemoteRepoUrl
+  const parsed = parseAndValidateRemoteRepoUrl('https://github.com/flagsight/flagsight/tree/main');
+  assert.equal(parsed.cloneUrl, 'https://github.com/flagsight/flagsight');
+  assert.equal(parsed.branch, 'main');
+  assert.throws(() => parseAndValidateRemoteRepoUrl('http://insecure.com/repo'), /HTTPS/i);
+
+  // Test classifyFlags with relative dates
+  const fortyFiveDaysAgo = new Date(Date.now() - 45 * 86400_000).toISOString();
+  const fiveDaysAgo = new Date(Date.now() - 5 * 86400_000).toISOString();
+
+  const codeFlags = new Map([
+    ['zombie_flag', [{ flagKey: 'zombie_flag', filePath: 'app.ts', lineNumber: 1, lineContent: '', patternType: 'hasFeature' }]],
+    ['stale_flag', [{ flagKey: 'stale_flag', filePath: 'app.ts', lineNumber: 2, lineContent: '', patternType: 'hasFeature' }]],
+    ['healthy_recent', [{ flagKey: 'healthy_recent', filePath: 'app.ts', lineNumber: 3, lineContent: '', patternType: 'hasFeature' }]],
+    ['healthy_disabled_old', [{ flagKey: 'healthy_disabled_old', filePath: 'app.ts', lineNumber: 4, lineContent: '', patternType: 'hasFeature' }]],
+  ]);
+  const featureMap = new Map([
+    ['stale_flag', { id: 10, name: 'stale_flag', type: 'STANDARD', created_date: fortyFiveDaysAgo, default_enabled: true }],
+    ['unused_flag', { id: 20, name: 'unused_flag', type: 'STANDARD', created_date: fortyFiveDaysAgo, default_enabled: true }],
+    ['healthy_recent', { id: 30, name: 'healthy_recent', type: 'STANDARD', created_date: fiveDaysAgo, default_enabled: true }],
+    ['healthy_disabled_old', { id: 40, name: 'healthy_disabled_old', type: 'STANDARD', created_date: fortyFiveDaysAgo, default_enabled: false }],
+  ]);
+
+  const { zombies, stales, unused, healthy } = classifyFlags({
+    codeFlags,
+    featureMap,
+    staleDaysThreshold: 30,
+  });
+
+  assert.equal(zombies.length, 1);
+  assert.equal(zombies[0].flagKey, 'zombie_flag');
+  assert.equal(stales.length, 1);
+  assert.equal(stales[0].flagKey, 'stale_flag');
+  assert.equal(unused.length, 1);
+  assert.equal(unused[0].flagKey, 'unused_flag');
+  assert.equal(healthy.length, 2);
+  assert.deepEqual(
+    healthy.map((h) => h.flagKey).sort(),
+    ['healthy_disabled_old', 'healthy_recent']
+  );
+
+  // Test calculateHealthScore: 100 - (1*25 + 1*15 + 1*10) = 50
+  const score = calculateHealthScore(zombies, stales, unused, healthy);
+  assert.equal(score, 50);
+});
+
+test('scripts/core/driftEngine resolves const FLAG and FLAGS.CHECKOUT with full parity to TsAstScanner', async () => {
+  const enginePath = path.resolve(__dirname, '../../../scripts/core/driftEngine.mjs');
+  const engineUrl = pathToFileURL(enginePath).href;
+  const dynamicImport = new Function('spec', 'return import(spec)');
+  const { extractFlagsFromFiles } = await dynamicImport(engineUrl);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drift-test-'));
+  const testFile = path.join(tmpDir, 'featureComponent.ts');
+  fs.writeFileSync(
+    testFile,
+    `
+    const CHECKOUT_FLAG = 'checkout_theme';
+    const FIELD = 'email';
+    const FLAGS = {
+      PAYMENT_V2: 'payment_flow_v2',
+    };
+
+    flagsmith.hasFeature(CHECKOUT_FLAG);
+    flagsmith.getValue(FLAGS.PAYMENT_V2);
+    form.getValue('email');
+    form.getValue(FIELD);
+    flagsmith.hasFeature(dynamicVar);
+    `,
+    'utf-8'
+  );
+
+  const { codeFlags, dynamicRefs } = extractFlagsFromFiles([testFile], tmpDir);
+  assert(codeFlags.has('checkout_theme'), 'checkout_theme should resolve from const string');
+  assert(codeFlags.has('payment_flow_v2'), 'payment_flow_v2 should resolve from const object property');
+  assert(!codeFlags.has('email'), 'form.getValue should not be flagged as a feature');
+  assert.equal(codeFlags.get('checkout_theme')[0].patternType, 'hasFeature');
+  assert.equal(dynamicRefs.length, 1);
+  assert.equal(dynamicRefs[0].expression, 'dynamicVar');
+  assert.equal(dynamicRefs[0].patternType, 'dynamic_variable');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('validateDriftPayload rejects path traversal and validateLensPayload enforces bounds', () => {
+  assert.throws(() => validateDriftPayload({ projectId: 1, repoPathOrUrl: '../../etc/passwd' }), /traversal/i);
+
+  assert.throws(
+    () =>
+      validateLensPayload({
+        targetUrl: 'not-a-valid-url',
+        featureKey: 'f1',
+        variants: ['true', 'false'],
+      }),
+    /Invalid targetUrl/i
+  );
+
+  assert.throws(
+    () =>
+      validateLensPayload({
+        targetUrl: 'http://localhost:3001',
+        featureKey: 'f1',
+        variants: Array.from({ length: 11 }, (_, i) => `v${i}`),
+      }),
+    /Maximum 10 variants/i
+  );
+
+  assert.throws(
+    () =>
+      validateLensPayload({
+        targetUrl: 'http://localhost:3001',
+        featureKey: 'f1',
+        variants: ['true', 'false'],
+        viewport: 'tablet',
+      }),
+    /Invalid viewport/i
+  );
+
+  const valid = validateLensPayload({
+    targetUrl: 'http://localhost:3001',
+    featureKey: 'f1',
+    variants: ['true', 'false'],
+    viewport: 'mobile',
+  });
+  assert.equal(valid.viewport, 'mobile');
+});
+
+test('JobQueueService evicts expired TTL jobs and oldest job at MAX_JOBS cap', () => {
+  const queue = new JobQueueService();
+  const first = queue.createJob('drift', 1);
+  // Force first job past 1-hour TTL
+  first.updatedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+
+  // Creating next job should evict the expired TTL job
+  const second = queue.createJob('drift', 1);
+  assert.equal(queue.getJob(first.id), undefined);
+  assert.ok(queue.getJob(second.id));
+
+  // Fill up to MAX_JOBS (100) + 1 to trigger eviction of oldest job (second)
+  const createdIds: string[] = [second.id];
+  for (let i = 1; i <= 100; i++) {
+    createdIds.push(queue.createJob('drift', 1).id);
+  }
+  assert.equal(queue.getJob(second.id), undefined, 'Oldest job should be evicted when reaching MAX_JOBS');
+  assert.ok(queue.getJob(createdIds[createdIds.length - 1]));
+});
+
+test('HistoryStoreService serializes parallel appends and caps at maxEntries without corruption', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'history-test-'));
+  const storePath = path.join(tmpDir, 'history.json');
+  const store = new HistoryStoreService(storePath, 10);
+
+  await Promise.all(
+    Array.from({ length: 20 }, (_, i) => store.recordWebhookEvent(`EVENT_${i}`, i + 1))
+  );
+
+  const raw = fs.readFileSync(storePath, 'utf-8');
+  const parsed = JSON.parse(raw);
+  assert.equal(Array.isArray(parsed), true);
+  assert.equal(parsed.length, 10);
+  assert.equal(parsed[0].event, 'EVENT_10');
+  assert.equal(parsed[9].event, 'EVENT_19');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('FlagsmithClientService handles multi-page DRF pagination, project lookup, and 401/403 errors', async () => {
+  const clientService = new FlagsmithClientService({
+    apiUrl: 'http://flagsmith.local:8000/api/v1',
+    adminToken: 'org-test-key',
+  });
+
+  const requestedUrls: string[] = [];
+  (clientService as any).client = {
+    get: async (endpoint: string) => {
+      requestedUrls.push(endpoint);
+      if (endpoint === '/projects/1/features/') {
+        return {
+          data: {
+            results: [{ id: 1, name: 'flag_a', type: 'STANDARD', default_enabled: true, created_date: '2026-01-01' }],
+            next: 'http://flagsmith.local:8000/api/v1/projects/1/features/?page=2',
+          },
+        };
+      }
+      if (endpoint === '/projects/1/features/?page=2') {
+        return {
+          data: {
+            results: [{ id: 2, name: 'flag_b', type: 'STANDARD', default_enabled: false, created_date: '2026-01-02' }],
+            next: null,
+          },
+        };
+      }
+      if (endpoint === '/projects/') {
+        return {
+          data: [{ id: 7, name: 'FlagSight Demo' }],
+        };
+      }
+      throw new Error(`Unexpected endpoint: ${endpoint}`);
+    },
+  };
+
+  const features = await clientService.getFeatures(1);
+  assert.equal(features.length, 2);
+  assert.deepEqual(
+    features.map((f) => f.name),
+    ['flag_a', 'flag_b']
+  );
+  assert.deepEqual(requestedUrls, ['/projects/1/features/', '/projects/1/features/?page=2']);
+
+  const projects = await clientService.getProjects();
+  assert.equal(projects[0].id, 7);
+
+  // 401 error propagation
+  (clientService as any).client = {
+    get: async () => {
+      throw { response: { status: 401, data: { detail: 'Unauthorized' } } };
+    },
+  };
+  await assert.rejects(
+    () => clientService.getFeatures(1),
+    (err: any) => err instanceof FlagsmithApiError && err.status === 401
+  );
+
+  // 403 error propagation
+  (clientService as any).client = {
+    get: async () => {
+      throw { response: { status: 403, data: { detail: 'Forbidden' } } };
+    },
+  };
+  await assert.rejects(
+    () => clientService.getFeatures(1),
+    (err: any) => err instanceof FlagsmithApiError && err.status === 403
+  );
+});
+
+test('@flagsight/core matchesGitignore and parseAndValidateRemoteRepoUrl handle edge cases', () => {
+  const patterns = ['**/dist/**', '/build', '*.ts', '!keep.ts'];
+  assert.equal(matchesGitignore('packages/core/dist/index.js', patterns), true);
+  assert.equal(matchesGitignore('build/output.js', patterns), true);
+  assert.equal(matchesGitignore('src/build/output.js', patterns), false);
+  assert.equal(matchesGitignore('src/drop.ts', patterns), true);
+  assert.equal(matchesGitignore('src/keep.ts', patterns), false);
+
+  const gitlab = parseAndValidateRemoteRepoUrl('https://gitlab.com/org/team/repo/-/tree/feat/x');
+  assert.equal(gitlab.cloneUrl, 'https://gitlab.com/org/team/repo');
+  assert.equal(gitlab.branch, 'feat/x');
+
+  assert.throws(() => parseAndValidateRemoteRepoUrl('https://github.com/org/repo', '-c'), /Invalid Git branch/);
+  assert.throws(() => parseAndValidateRemoteRepoUrl('https://github.com/org/../secret'), /Invalid remote repository/);
+  assert.throws(() => parseAndValidateRemoteRepoUrl('https://github.com/org/repo..evil'), /Invalid remote repository path/);
+});
+
+test('classifyFlags excludes protected/permanent tags from Stale and uses audit lastModifiedDate', () => {
+  const fiftyDaysAgo = new Date(Date.now() - 50 * 86400_000).toISOString();
+  const twoDaysAgo = new Date(Date.now() - 2 * 86400_000).toISOString();
+
+  const codeFlags = new Map([
+    ['kill_switch', [{ flagKey: 'kill_switch', filePath: 'a.ts', lineNumber: 1, lineContent: '', patternType: 'hasFeature' }]],
+    ['recently_toggled', [{ flagKey: 'recently_toggled', filePath: 'a.ts', lineNumber: 2, lineContent: '', patternType: 'hasFeature' }]],
+    ['genuinely_stale', [{ flagKey: 'genuinely_stale', filePath: 'a.ts', lineNumber: 3, lineContent: '', patternType: 'hasFeature' }]],
+  ]);
+  const featureMap = new Map([
+    [
+      'kill_switch',
+      { id: 1, name: 'kill_switch', type: 'STANDARD', created_date: fiftyDaysAgo, default_enabled: true, resolvedTagLabels: ['Permanent'] },
+    ],
+    [
+      'recently_toggled',
+      { id: 2, name: 'recently_toggled', type: 'STANDARD', created_date: fiftyDaysAgo, default_enabled: true, lastModifiedDate: twoDaysAgo, lastModifiedBy: 'alice@example.com' },
+    ],
+    [
+      'genuinely_stale',
+      { id: 3, name: 'genuinely_stale', type: 'STANDARD', created_date: fiftyDaysAgo, default_enabled: true, lastModifiedBy: 'bob@example.com' },
+    ],
+  ]);
+
+  const res = classifyFlags({ codeFlags, featureMap, staleDaysThreshold: 30 });
+  assert.equal(res.stales.length, 1);
+  assert.equal(res.stales[0].flagKey, 'genuinely_stale');
+  assert.equal(res.stales[0].lastModifiedBy, 'bob@example.com');
+  assert.equal(res.healthy.length, 2);
+  const protectedItem = res.healthy.find((h) => h.flagKey === 'kill_switch');
+  assert.equal(protectedItem?.isProtected, true);
+
+  // Test dynamic custom protectedTags configuration
+  const customTagRes = classifyFlags({
+    codeFlags: new Map([
+      ['custom_tag_flag', [{ flagKey: 'custom_tag_flag', filePath: 'a.ts', lineNumber: 1, lineContent: '', patternType: 'hasFeature' }]],
+    ]),
+    featureMap: new Map([
+      ['custom_tag_flag', { id: 9, name: 'custom_tag_flag', type: 'STANDARD', created_date: fiftyDaysAgo, default_enabled: true, resolvedTagLabels: ['long-lived-killswitch'] }],
+    ]),
+    staleDaysThreshold: 30,
+    protectedTags: ['long-lived-killswitch'],
+  });
+  assert.equal(customTagRes.stales.length, 0);
+  assert.equal(customTagRes.healthy.length, 1);
+  assert.equal(customTagRes.healthy[0].isProtected, true);
+});
+
+test('TsAstScanner detects JSON/number Remote Config expectations and validateRemoteConfigValue catches drift', () => {
+  const scanner = new TsAstScanner();
+  const code = `
+    const cfg = JSON.parse(flagsmith.getValue('ui_config'));
+    const fallbackCfg = JSON.parse(flagsmith.getValue('fallback_cfg') || '{}');
+    const rawDestructured = flagsmith.getValue('destructured_cfg');
+    const parsedDestructured = JSON.parse(rawDestructured);
+    const limit = Number(flagsmith.getValue('rate_cap'));
+    const nullishLimit = Number(flagsmith.getValue('nullish_cap') ?? 0);
+    const timeout = +flagsmith.getValue('timeout_ms');
+    const cap = flagsmith.getValue('max_items') as number;
+    const rounded = Math.floor(flagsmith.getValue('ratio'));
+    function fnA() {
+      const raw = flagsmith.getValue('scoped_only_a');
+      return raw;
+    }
+    function fnB() {
+      const raw = getOther();
+      return JSON.parse(raw);
+    }
+  `;
+  const out = scanner.scan('cfg.ts', 'cfg.ts', code);
+  assert.equal(out.references.find((r) => r.flagKey === 'ui_config')?.expectedType, 'json');
+  assert.equal(out.references.find((r) => r.flagKey === 'fallback_cfg')?.expectedType, 'json');
+  assert.equal(out.references.find((r) => r.flagKey === 'destructured_cfg')?.expectedType, 'json');
+  assert.equal(out.references.find((r) => r.flagKey === 'rate_cap')?.expectedType, 'number');
+  assert.equal(out.references.find((r) => r.flagKey === 'nullish_cap')?.expectedType, 'number');
+  assert.equal(out.references.find((r) => r.flagKey === 'timeout_ms')?.expectedType, 'number');
+  assert.equal(out.references.find((r) => r.flagKey === 'max_items')?.expectedType, 'number');
+  assert.equal(out.references.find((r) => r.flagKey === 'ratio')?.expectedType, 'number');
+  assert.equal(out.references.find((r) => r.flagKey === 'scoped_only_a')?.expectedType, undefined);
+
+  assert.equal(validateRemoteConfigValue('{"ok":true}', 'json').valid, true);
+  assert.equal(validateRemoteConfigValue('{broken_json', 'json').valid, false);
+  assert.equal(validateRemoteConfigValue('42', 'number').valid, true);
+  assert.equal(validateRemoteConfigValue('not-a-number', 'number').valid, false);
+});
+
+test('generateAstCleanupPatchForContent generates unified diff removing zombie branches', () => {
+  const source = [
+    'export function renderCheckout() {',
+    "  if (flagsmith.isFeatureActive('zombie_v1')) {",
+    "    return 'old-ui';",
+    '  } else {',
+    "    return 'new-ui';",
+    '  }',
+    '}',
+  ].join('\n');
+
+  const diff = generateAstCleanupPatchForContent('src/checkout.ts', source, 'zombie_v1');
+  assert.match(diff, /^--- a\/src\/checkout\.ts/m);
+  assert.match(diff, /^\+\+\+ b\/src\/checkout\.ts/m);
+  assert.match(diff, /^-  if \(flagsmith\.isFeatureActive\('zombie_v1'\)\) \{/m);
+  assert.match(diff, /^\+  return 'new-ui';/m);
+});
+
+test('astCleanup handles if(!flag), ternary, JSX &&, const bindings, and multi-hunk files', () => {
+  // 1. if (!flag) + ternary + JSX {flag && <Comp />} + const binding
+  const jsxSource = [
+    "const ZOMBIE_FLAG = 'old_banner';",
+    'export function Banner() {',
+    '  if (!flagsmith.hasFeature(ZOMBIE_FLAG)) {',
+    "    console.log('keep-negated');",
+    '  }',
+    "  const label = flagsmith.hasFeature('old_banner') ? 'Old' : 'New';",
+    "  return <div>{flagsmith.hasFeature('old_banner') && <span>Legacy</span>}{label}</div>;",
+    '}',
+  ].join('\n');
+
+  const jsxDiff = generateAstCleanupPatchForContent('src/Banner.tsx', jsxSource, 'old_banner');
+  assert.match(jsxDiff, /^\+  console\.log\('keep-negated'\);/m);
+  assert.match(jsxDiff, /^\+  const label = 'New';/m);
+  assert.match(jsxDiff, /^\+  return <div>\{label\}<\/div>;/m);
+
+  // 2. Multi-occurrence file with two occurrences far apart -> two separate @@ hunks
+  const filler = Array.from({ length: 12 }, (_, i) => `const line_${i} = ${i};`);
+  const multiSource = [
+    "if (flagsmith.hasFeature('split_zombie')) {",
+    "  doDeadA();",
+    '}',
+    ...filler,
+    "if (flagsmith.hasFeature('split_zombie')) {",
+    "  doDeadB();",
+    '}',
+  ].join('\n');
+
+  const multiDiff = generateAstCleanupPatchForContent('src/split.ts', multiSource, 'split_zombie');
+  const hunkHeaders = multiDiff.match(/^@@ .+ @@$/gm) || [];
+  assert.equal(hunkHeaders.length, 2, 'Should emit two separate unified diff hunks for distant edits');
+});
+
+test('FlagsmithClientService archiveFeature, tagFeature, getFeatures archived filter, and evaluateIdentity', async (t) => {
+  const clientService = new FlagsmithClientService({
+    apiUrl: 'http://flagsmith.local:8000/api/v1',
+    adminToken: 'org-test-key',
+  });
+
+  const patchCalls: Array<{ url: string; body: any }> = [];
+  const postCalls: Array<{ url: string; body: any }> = [];
+
+  (clientService as any).client = {
+    get: async (endpoint: string) => {
+      if (endpoint === '/projects/1/features/') {
+        return {
+          data: [
+            { id: 1, name: 'active_flag', type: 'STANDARD', default_enabled: true, created_date: '2026-01-01', is_archived: false },
+            { id: 2, name: 'archived_flag', type: 'STANDARD', default_enabled: true, created_date: '2026-01-01', is_archived: true },
+          ],
+        };
+      }
+      if (endpoint === '/projects/1/tags/') {
+        return { data: [{ id: 10, label: 'permanent', color: '#10b981' }] };
+      }
+      if (endpoint === '/projects/1/features/5/') {
+        return { data: { id: 5, name: 'stale_flag', tags: [10, { id: 11, label: 'beta' }] } };
+      }
+      throw new Error(`Unexpected GET ${endpoint}`);
+    },
+    post: async (endpoint: string, body: any) => {
+      postCalls.push({ url: endpoint, body });
+      return { data: { id: 99, label: body.label, color: body.color } };
+    },
+    patch: async (endpoint: string, body: any) => {
+      patchCalls.push({ url: endpoint, body });
+      return { data: { id: 5, ...body } };
+    },
+  };
+
+  // getFeatures excludes archived features from Drift penalties
+  const activeFeatures = await clientService.getFeatures(1);
+  assert.deepEqual(
+    activeFeatures.map((f) => f.name),
+    ['active_flag']
+  );
+
+  // archiveFeature sends is_archived: true
+  const archived = await clientService.archiveFeature(1, 5);
+  assert.equal(archived.is_archived, true);
+  assert.deepEqual(patchCalls[0], { url: '/projects/1/features/5/', body: { is_archived: true } });
+
+  // tagFeature reuses existing tag (id: 10) and merges without creating duplicate
+  const reused = await clientService.tagFeature(1, 5, 'Permanent');
+  assert.equal(reused.tag.id, 10);
+  assert.equal(postCalls.length, 0);
+  assert.deepEqual(patchCalls[1].body.tags, [10, 11]);
+
+  // tagFeature creates missing tag and merges with existing tag IDs
+  const created = await clientService.tagFeature(1, 5, 'cleanup-candidate');
+  assert.equal(created.tag.id, 99);
+  assert.equal(postCalls.length, 1);
+  assert.equal(postCalls[0].url, '/projects/1/tags/');
+  assert.deepEqual(patchCalls[2].body.tags, [10, 11, 99]);
+
+  // evaluateIdentity posts traits to /identities/ with X-Environment-Key
+  t.mock.method(axios, 'post', async (url: string, body: any, cfg: any) => {
+    assert.equal(url, 'http://flagsmith.local:8000/api/v1/identities/');
+    assert.equal(cfg.headers['X-Environment-Key'], 'env-sim-key');
+    assert.equal(body.identifier, 'user-123');
+    assert.deepEqual(body.traits, [{ trait_key: 'plan', trait_value: 'enterprise' }]);
+    return {
+      data: {
+        flags: [{ feature: { name: 'enterprise_ui' }, enabled: true, feature_state_value: 'v2' }],
+        traits: [{ trait_key: 'plan', trait_value: 'enterprise' }],
+      },
+    };
+  });
+
+  const sim = await clientService.evaluateIdentity('env-sim-key', 'user-123', [{ key: 'plan', value: 'enterprise' }]);
+  assert.equal(sim.flags.length, 1);
+  assert.equal(sim.flags[0].feature.name, 'enterprise_ui');
+});
+
+test('FlagsmithClientService.getProjectAuditLogs traverses multiple pages and stops at maxPages=5 cap', async () => {
+  const clientService = new FlagsmithClientService({
+    apiUrl: 'http://flagsmith.local:8000/api/v1',
+    adminToken: 'org-test-key',
+  });
+
+  const requestedEndpoints: string[] = [];
+  (clientService as any).client = {
+    get: async (endpoint: string) => {
+      requestedEndpoints.push(endpoint);
+      const pageNum = requestedEndpoints.length;
+      return {
+        data: {
+          results: [
+            {
+              id: pageNum,
+              created_date: '2026-11-25T10:00:00Z',
+              log: `Audit entry ${pageNum}`,
+              related_object_id: pageNum,
+              related_object_type: 'FEATURE',
+            },
+          ],
+          next: pageNum < 7 ? `http://flagsmith.local:8000/api/v1/audit/?project=1&page_size=100&page=${pageNum + 1}` : null,
+        },
+      };
+    },
+  };
+
+  const logs = await clientService.getProjectAuditLogs(1);
+  assert.equal(requestedEndpoints.length, 5, 'Should stop after maxPages=5 even when page 6+ exists');
+  assert.equal(logs.length, 5);
+  assert.equal(logs[4].id, 5);
+});
+
+test('DriftScannerService.runScan computes forgottenRollout, prodOnlyEnabled, and configDriftWarnings', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-drift-matrix-'));
+  fs.writeFileSync(
+    path.join(tmpDir, 'app.ts'),
+    [
+      "flagsmith.hasFeature('rollout_flag');",
+      "flagsmith.hasFeature('prod_only_flag');",
+      "const cfg = JSON.parse(flagsmith.getValue('bad_json_cfg'));",
+      "const limit = Number(flagsmith.getValue('bad_num_cfg'));",
+    ].join('\n'),
+    'utf-8'
+  );
+
+  const fortyDaysAgo = new Date(Date.now() - 40 * 86400_000).toISOString();
+  const scanner = new DriftScannerService('http://flagsmith.local:8000/api/v1', 'org-key');
+
+  (scanner as any).flagsmithClient = {
+    getFeatures: async () => [
+      { id: 1, name: 'rollout_flag', type: 'STANDARD', default_enabled: false, initial_value: null, created_date: fortyDaysAgo },
+      { id: 2, name: 'prod_only_flag', type: 'STANDARD', default_enabled: false, initial_value: null, created_date: fortyDaysAgo },
+      { id: 3, name: 'bad_json_cfg', type: 'STANDARD', default_enabled: true, initial_value: '{bad', created_date: fortyDaysAgo },
+      { id: 4, name: 'bad_num_cfg', type: 'STANDARD', default_enabled: true, initial_value: 'NaN_str', created_date: fortyDaysAgo },
+      { id: 5, name: 'archived_unused', type: 'STANDARD', default_enabled: true, initial_value: null, created_date: fortyDaysAgo, is_archived: true },
+      { id: 6, name: 'beta', type: 'STANDARD', default_enabled: true, initial_value: null, created_date: fortyDaysAgo },
+    ],
+    getProjectTags: async () => [],
+    getProjectAuditLogs: async () => [
+      // Colliding segment id=1 should NOT overwrite feature id=1
+      { id: 100, created_date: new Date().toISOString(), log: 'Updated segment', related_object_id: 1, related_object_type: 'SEGMENT', author: { email: 'seg@example.com' } },
+      // Substring beta_checkout should NOT match feature named 'beta'
+      { id: 101, created_date: new Date().toISOString(), log: 'Toggled beta_checkout', related_object_id: 999, related_object_type: 'FEATURE', author: { email: 'sub@example.com' } },
+      // Actual feature id=1 audit log
+      { id: 102, created_date: fortyDaysAgo, log: 'Created rollout_flag', related_object_id: 1, related_object_type: 'FEATURE', author: { email: 'owner@example.com' } },
+    ],
+    getEnvironments: async () => [
+      { id: 10, name: 'Development', api_key: 'dev-key' },
+      { id: 20, name: 'Production', api_key: 'prod-key' },
+    ],
+    getLiveFlags: async () => [],
+    getEnvironmentFeatureStates: async (envKey: string) => {
+      if (envKey === 'dev-key') {
+        return [
+          { feature: 1, enabled: true, feature_state_value: null },
+          { feature: 2, enabled: false, feature_state_value: null },
+          { feature: 3, enabled: true, feature_state_value: '{"valid":true}' },
+          { feature: 4, enabled: true, feature_state_value: '25' },
+        ];
+      }
+      return [
+        { feature: 1, enabled: false, feature_state_value: null },
+        { feature: 2, enabled: true, feature_state_value: null },
+        { feature: 3, enabled: true, feature_state_value: '{broken-json' },
+        { feature: 4, enabled: true, feature_state_value: 'not-a-number' },
+      ];
+    },
+  };
+
+  try {
+    const result = await scanner.runScan({
+      projectId: 1,
+      environmentKey: 'dev-key',
+      repoPathOrUrl: tmpDir,
+      staleDaysThreshold: 30,
+    });
+
+    const rolloutRow = result.crossEnvironmentMatrix?.find((r) => r.flagKey === 'rollout_flag');
+    const prodOnlyRow = result.crossEnvironmentMatrix?.find((r) => r.flagKey === 'prod_only_flag');
+    assert.equal(rolloutRow?.forgottenRollout, true);
+    assert.equal(prodOnlyRow?.prodOnlyEnabled, true);
+    assert.equal(result.summary.forgottenRolloutCount, 1);
+
+    assert.equal(result.configDriftWarnings?.length, 2);
+    assert.ok(result.configDriftWarnings?.some((w) => w.flagKey === 'bad_json_cfg' && w.environmentName === 'Production'));
+    assert.ok(result.configDriftWarnings?.some((w) => w.flagKey === 'bad_num_cfg' && w.environmentName === 'Production'));
+
+    // Archived feature must be excluded from unused/stales
+    assert.ok(!result.unused.some((u) => u.flagKey === 'archived_unused'));
+    // Audit log matching: segment id=1 and substring 'beta_checkout' must NOT falsely match
+    assert.equal(rolloutRow?.lastModifiedBy, 'owner@example.com');
+    const betaUnused = result.unused.find((u) => u.flagKey === 'beta');
+    assert.equal(betaUnused?.lastModifiedBy, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
