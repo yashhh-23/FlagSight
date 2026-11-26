@@ -1,0 +1,172 @@
+x-flagsmith-env: &flagsmith-env
+  DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-flagsmith}
+  USE_POSTGRES_FOR_ANALYTICS: "true"
+  ENVIRONMENT: production
+  DJANGO_ALLOWED_HOSTS: "*"
+  FLAGSMITH_DOMAIN: ${FLAGSMITH_DOMAIN:-localhost:8000}
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-flagguard-super-secret-key-change-in-prod}
+  TASK_RUN_METHOD: TASK_PROCESSOR
+  PREVENT_SIGNUP: "false"
+  ENABLE_ADMIN_ACCESS_USER_PASS: "true"
+
+networks:
+  flagguard-net:
+    driver: bridge
+
+volumes:
+  pgdata:
+  flagguard_history:
+
+services:
+  # ----------------------------------------------------
+  # 1. PostgreSQL Database
+  # ----------------------------------------------------
+  postgres:
+    image: postgres:15.5-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      POSTGRES_DB: ${POSTGRES_DB:-flagsmith}
+    container_name: flagguard_postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - flagguard-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d ${POSTGRES_DB:-flagsmith} -U ${POSTGRES_USER:-postgres}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  # ----------------------------------------------------
+  # 2. Flagsmith Database Migration Runner
+  # ----------------------------------------------------
+  migrate-db:
+    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    command: migrate
+    environment: *flagsmith-env
+    networks:
+      - flagguard-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ----------------------------------------------------
+  # 3. Main Flagsmith API & Dashboard
+  # ----------------------------------------------------
+  flagsmith:
+    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    restart: unless-stopped
+    command: serve
+    environment: *flagsmith-env
+    container_name: flagguard_flagsmith
+    ports:
+      - "${FLAGSMITH_PORT:-8000}:8000"
+    networks:
+      - flagguard-net
+    depends_on:
+      migrate-db:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/api/v1/health/\")' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  # ----------------------------------------------------
+  # 4. Flagsmith Task Processor
+  # ----------------------------------------------------
+  flagsmith-task-processor:
+    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    restart: unless-stopped
+    command: run-task-processor
+    environment: *flagsmith-env
+    container_name: flagguard_task_processor
+    networks:
+      - flagguard-net
+    depends_on:
+      migrate-db:
+        condition: service_completed_successfully
+
+  # ----------------------------------------------------
+  # 5. FlagGuard Backend Engine (flagguard-api)
+  # ----------------------------------------------------
+  flagguard-api:
+    build:
+      context: .
+      dockerfile: flagguard-api/Dockerfile
+    container_name: flagguard_api
+    restart: unless-stopped
+    ports:
+      - "${FLAGGUARD_API_PORT:-4000}:4000"
+    environment:
+      - PORT=4000
+      - INTERNAL_FLAGSMITH_URL=${INTERNAL_FLAGSMITH_URL:-http://flagsmith:8000/api/v1}
+      - PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
+      - FLAGSMITH_ADMIN_TOKEN=${FLAGSMITH_ADMIN_TOKEN}
+      - DEMO_APP_URL=${DEMO_APP_INTERNAL_URL:-http://demo-app:3001}
+      - HISTORY_STORE_PATH=/app/data/history.json
+    volumes:
+      - .:/repo:ro
+      - flagguard_history:/app/data
+    networks:
+      - flagguard-net
+    depends_on:
+      flagsmith:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e 'require(\"http\").get(\"http://localhost:4000/api/health\", (r) => process.exit(r.statusCode === 200 ? 0 : 1))'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ----------------------------------------------------
+  # 6. FlagGuard Web Dashboard (flagguard-web)
+  # ----------------------------------------------------
+  flagguard-web:
+    build:
+      context: .
+      dockerfile: flagguard-web/Dockerfile
+      args:
+        - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+        - NEXT_PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
+        - NEXT_PUBLIC_DEMO_APP_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:3001}
+    container_name: flagguard_web
+    restart: unless-stopped
+    ports:
+      - "${FLAGGUARD_WEB_PORT:-3000}:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+      - NEXT_PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
+      - NEXT_PUBLIC_DEMO_APP_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:3001}
+    networks:
+      - flagguard-net
+    depends_on:
+      flagguard-api:
+        condition: service_healthy
+
+  # ----------------------------------------------------
+  # 7. Sample Target App (demo-app)
+  # ----------------------------------------------------
+  demo-app:
+    build:
+      context: .
+      dockerfile: demo-app/Dockerfile
+      args:
+        - NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY=${NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY:-}
+        - NEXT_PUBLIC_FLAGSMITH_API_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
+    container_name: flagguard_demo_app
+    restart: unless-stopped
+    ports:
+      - "${DEMO_APP_PORT:-3001}:3001"
+    environment:
+      - NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY=${NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY}
+      - NEXT_PUBLIC_FLAGSMITH_API_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
+    networks:
+      - flagguard-net
+    depends_on:
+      - flagsmith
