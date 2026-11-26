@@ -274,7 +274,7 @@ export function classifyFlags(options: ClassifyFlagsOptions): ClassifyFlagsResul
     // Stale: active/enabled without modification for >= staleDaysThreshold (uses audit lastModifiedDate when available)
     const stalenessAnchor = new Date(feature.lastModifiedDate || feature.created_date);
     const diffMs = now.getTime() - stalenessAnchor.getTime();
-    const daysActive = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+    const daysActive = Number.isFinite(diffMs) ? Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24))) : 0;
 
     const liveState = liveStateMap?.get(featureName);
     const isEnabled = liveState ? liveState.enabled : Boolean(feature.default_enabled);

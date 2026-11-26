@@ -22,11 +22,53 @@ export {
 };
 
 /**
+ * Preserve configured Flagsmith API origin across DRF pagination links
+ */
+function resolveNextPageUrl(nextLink, apiUrl) {
+  if (!nextLink) return null;
+  const baseParsed = new URL(apiUrl);
+  const parsedNext = new URL(nextLink, apiUrl);
+  return `${baseParsed.origin}${parsedNext.pathname}${parsedNext.search}`;
+}
+
+/**
+ * Resolve a Flagsmith project identifier (numeric ID or project name) to a numeric project ID
+ */
+export async function resolveProjectId({ apiUrl, adminToken, projectId }) {
+  const raw = String(projectId ?? '').trim();
+  if (/^\d+$/.test(raw)) return raw;
+
+  let nextUrl = `${apiUrl}/projects/`;
+  while (nextUrl) {
+    const res = await fetch(nextUrl, {
+      headers: {
+        'Authorization': formatFlagsmithAuthHeader(adminToken),
+        'Content-Type': 'application/json',
+      },
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Flagsmith API error (${res.status}) resolving project "${raw}": ${errText}`);
+    }
+    const data = await res.json();
+    const list = Array.isArray(data) ? data : (data?.results || []);
+    const match = list.find(
+      (p) => String(p.id) === raw || (typeof p.name === 'string' && p.name.toLowerCase() === raw.toLowerCase())
+    );
+    if (match) return String(match.id);
+    nextUrl = !Array.isArray(data) && data?.next ? resolveNextPageUrl(data.next, apiUrl) : null;
+  }
+
+  throw new Error(`Flagsmith project "${raw}" not found.`);
+}
+
+/**
  * Fetch feature definitions from Flagsmith Management API with DRF pagination
  */
 export async function fetchFlagsmithFeatures({ apiUrl, adminToken, projectId }) {
+  const resolvedProjectId = await resolveProjectId({ apiUrl, adminToken, projectId });
   let features = [];
-  let nextUrl = `${apiUrl}/projects/${projectId}/features/`;
+  let nextUrl = `${apiUrl}/projects/${resolvedProjectId}/features/`;
 
   while (nextUrl) {
     console.log(`Fetching Flagsmith features from: ${nextUrl}`);
@@ -48,12 +90,48 @@ export async function fetchFlagsmithFeatures({ apiUrl, adminToken, projectId }) 
       nextUrl = null;
     } else if (data && Array.isArray(data.results)) {
       features = features.concat(data.results);
-      nextUrl = data.next ? new URL(data.next, nextUrl).toString() : null;
+      nextUrl = data.next ? resolveNextPageUrl(data.next, apiUrl) : null;
     } else {
       nextUrl = null;
     }
   }
   return features;
+}
+
+/**
+ * Fetch project tags from Flagsmith Management API to map numeric tag IDs to labels
+ */
+export async function fetchFlagsmithTags({ apiUrl, adminToken, projectId }) {
+  try {
+    const resolvedProjectId = await resolveProjectId({ apiUrl, adminToken, projectId });
+    let tags = [];
+    let nextUrl = `${apiUrl}/projects/${resolvedProjectId}/tags/`;
+
+    while (nextUrl) {
+      const res = await fetch(nextUrl, {
+        headers: {
+          'Authorization': formatFlagsmithAuthHeader(adminToken),
+          'Content-Type': 'application/json',
+        },
+      });
+      if (!res.ok) {
+        return tags;
+      }
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        tags = tags.concat(data);
+        nextUrl = null;
+      } else if (data && Array.isArray(data.results)) {
+        tags = tags.concat(data.results);
+        nextUrl = data.next ? resolveNextPageUrl(data.next, apiUrl) : null;
+      } else {
+        nextUrl = null;
+      }
+    }
+    return tags;
+  } catch {
+    return [];
+  }
 }
 
 /**

@@ -17,25 +17,15 @@ const FLAG_SDK_CALLS = new Set([
   'isFeatureActive',
   'featureEnabled',
   'getFeatureState',
+  'useFlagsmithOverride',
 ]);
 
-function isFlagCallForKey(
-  node: ts.Expression,
+function matchesFlagArg(
+  firstArg: ts.Expression,
   flagKey: string,
-  sourceFile: ts.SourceFile,
   constStrings: Map<string, string>,
   constObjects: Map<string, Map<string, string>>
 ): boolean {
-  if (!ts.isCallExpression(node) || node.arguments.length === 0) return false;
-  let methodName = '';
-  if (ts.isIdentifier(node.expression)) {
-    methodName = node.expression.text;
-  } else if (ts.isPropertyAccessExpression(node.expression)) {
-    methodName = node.expression.name.text;
-  }
-  if (!FLAG_SDK_CALLS.has(methodName)) return false;
-
-  const firstArg = node.arguments[0];
   if (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg)) {
     return firstArg.text === flagKey;
   }
@@ -48,7 +38,47 @@ function isFlagCallForKey(
       return true;
     }
   }
-  return firstArg.getText(sourceFile).replace(/['"`]/g, '') === flagKey;
+  return false;
+}
+
+function getCallMethodName(node: ts.CallExpression): string {
+  if (ts.isIdentifier(node.expression)) return node.expression.text;
+  if (ts.isPropertyAccessExpression(node.expression)) return node.expression.name.text;
+  return '';
+}
+
+function isFlagCallForKey(
+  rawNode: ts.Expression,
+  flagKey: string,
+  constStrings: Map<string, string>,
+  constObjects: Map<string, Map<string, string>>,
+  hookVars: Set<string>
+): boolean {
+  let node = rawNode;
+  while (ts.isParenthesizedExpression(node)) {
+    node = node.expression;
+  }
+
+  // Handle hook state property access: legacyBanner.enabled or useFlagsmithOverride('flag').enabled
+  if (ts.isPropertyAccessExpression(node) && node.name.text === 'enabled') {
+    if (ts.isIdentifier(node.expression) && hookVars.has(node.expression.text)) {
+      return true;
+    }
+    if (
+      ts.isCallExpression(node.expression) &&
+      getCallMethodName(node.expression) === 'useFlagsmithOverride' &&
+      node.expression.arguments.length > 0 &&
+      matchesFlagArg(node.expression.arguments[0], flagKey, constStrings, constObjects)
+    ) {
+      return true;
+    }
+  }
+
+  if (!ts.isCallExpression(node) || node.arguments.length === 0) return false;
+  const methodName = getCallMethodName(node);
+  if (!FLAG_SDK_CALLS.has(methodName)) return false;
+
+  return matchesFlagArg(node.arguments[0], flagKey, constStrings, constObjects);
 }
 
 function unwrapStatementOrBlock(stmt: ts.Statement, content: string, outerStartOffset: number): string {
@@ -212,6 +242,7 @@ export function generateAstCleanupPatchForContent(
   const edits: TextEdit[] = [];
   const constStrings = new Map<string, string>();
   const constObjects = new Map<string, Map<string, string>>();
+  const hookVars = new Set<string>();
 
   const visit = (node: ts.Node) => {
     if (
@@ -237,13 +268,20 @@ export function generateAstCleanupPatchForContent(
         if (props.size > 0) {
           constObjects.set(node.name.text, props);
         }
+      } else if (
+        ts.isCallExpression(node.initializer) &&
+        getCallMethodName(node.initializer) === 'useFlagsmithOverride' &&
+        node.initializer.arguments.length > 0 &&
+        matchesFlagArg(node.initializer.arguments[0], flagKey, constStrings, constObjects)
+      ) {
+        hookVars.add(node.name.text);
       }
     }
 
     if (ts.isIfStatement(node)) {
       const expr = node.expression;
       // Case 1: if (flagsmith.hasFeature('zombie')) { dead } [else { keep }]
-      if (isFlagCallForKey(expr, flagKey, sourceFile, constStrings, constObjects)) {
+      if (isFlagCallForKey(expr, flagKey, constStrings, constObjects, hookVars)) {
         const replacement = node.elseStatement
           ? unwrapStatementOrBlock(node.elseStatement, content, node.getStart(sourceFile))
           : '';
@@ -258,7 +296,7 @@ export function generateAstCleanupPatchForContent(
       if (
         ts.isPrefixUnaryExpression(expr) &&
         expr.operator === ts.SyntaxKind.ExclamationToken &&
-        isFlagCallForKey(expr.operand, flagKey, sourceFile, constStrings, constObjects)
+        isFlagCallForKey(expr.operand, flagKey, constStrings, constObjects, hookVars)
       ) {
         const replacement = unwrapStatementOrBlock(node.thenStatement, content, node.getStart(sourceFile));
         edits.push({ start: node.getStart(sourceFile), end: node.getEnd(), replacement });
@@ -269,7 +307,7 @@ export function generateAstCleanupPatchForContent(
     // Case 3: flagsmith.hasFeature('zombie') ? whenTrue : whenFalse -> whenFalse
     if (
       ts.isConditionalExpression(node) &&
-      isFlagCallForKey(node.condition, flagKey, sourceFile, constStrings, constObjects)
+      isFlagCallForKey(node.condition, flagKey, constStrings, constObjects, hookVars)
     ) {
       edits.push({
         start: node.getStart(sourceFile),
@@ -283,7 +321,7 @@ export function generateAstCleanupPatchForContent(
     if (
       ts.isBinaryExpression(node) &&
       node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
-      isFlagCallForKey(node.left, flagKey, sourceFile, constStrings, constObjects)
+      isFlagCallForKey(node.left, flagKey, constStrings, constObjects, hookVars)
     ) {
       if (node.parent && ts.isJsxExpression(node.parent)) {
         edits.push({

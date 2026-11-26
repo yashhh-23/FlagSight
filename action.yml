@@ -29,6 +29,10 @@ inputs:
     description: 'Days threshold to flag active flags as stale debt'
     required: false
     default: '30'
+  protected-tags:
+    description: 'Comma-separated Flagsmith tag labels excluded from stale flag debt penalties'
+    required: false
+    default: 'permanent,protected'
   fail-on-zombie:
     description: 'Whether to fail the CI step if zombie flags are detected'
     required: false
@@ -76,6 +80,7 @@ runs:
         ENVIRONMENT_KEY: ${{ inputs.environment-key }}
         TARGET_PATH: ${{ inputs.target-path }}
         STALE_DAYS_THRESHOLD: ${{ inputs.stale-days-threshold }}
+        PROTECTED_TAGS: ${{ inputs.protected-tags }}
         FAIL_ON_ZOMBIE: ${{ inputs.fail-on-zombie }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |

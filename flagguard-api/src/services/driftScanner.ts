@@ -106,7 +106,8 @@ export class DriftScannerService {
         tagLabelById.set(tag.id, tag.label);
       }
 
-      // Match latest audit log per feature ID (FEATURE / FEATURE_STATE only) or word-boundary feature name
+      // Match latest audit log per feature ID (FEATURE only — FEATURE_STATE/EF_VERSION IDs are not feature IDs)
+      // or via word-boundary feature name match against log text.
       const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const activeFeatures = flagsmithFeatures.filter((f) => !f.is_archived);
       const featureNameRegexes = activeFeatures.map((f) => ({
@@ -120,7 +121,7 @@ export class DriftScannerService {
           ? [entry.author.first_name, entry.author.last_name].filter(Boolean).join(' ') || entry.author.email || 'Unknown'
           : 'System';
         const objType = (entry.related_object_type || '').toUpperCase();
-        if (entry.related_object_id && (objType === 'FEATURE' || objType === 'FEATURE_STATE')) {
+        if (entry.related_object_id && objType === 'FEATURE') {
           const prev = latestAuditByFeature.get(entry.related_object_id);
           if (!prev || new Date(entry.created_date) > new Date(prev.date)) {
             latestAuditByFeature.set(entry.related_object_id, { date: entry.created_date, author: authorName });
@@ -206,15 +207,24 @@ export class DriftScannerService {
       const crossEnvironmentMatrix: CrossEnvFeatureRow[] = [];
       const configDriftWarnings: ConfigDriftWarning[] = [];
       const nowMs = Date.now();
-      const prodRegex = new RegExp(config.productionEnvPattern, 'i');
+      let prodRegex: RegExp;
+      try {
+        prodRegex = new RegExp(config.productionEnvPattern, 'i');
+      } catch {
+        prodRegex = /prod|live/i;
+      }
 
       for (const [featureName, feature] of flagsmithFeatureMap.entries()) {
         const cells: CrossEnvStateCell[] = [];
         const featureId = feature.id;
 
         for (const { env, states } of envStatesList) {
+          // Exclude segment/identity overrides so the matrix reflects the base environment feature state
           const matchState = states.find(
-            (st: any) => st.feature === featureId || st.feature?.id === featureId || st.feature?.name === featureName
+            (st: any) =>
+              st.feature_segment == null &&
+              st.identity == null &&
+              (st.feature === featureId || st.feature?.id === featureId || st.feature?.name === featureName)
           );
           const isProd = prodRegex.test(env.name || '');
           const enabled = matchState ? Boolean(matchState.enabled) : Boolean(feature.default_enabled);
@@ -228,10 +238,9 @@ export class DriftScannerService {
           });
         }
 
-        const daysSinceChange = Math.max(
-          0,
-          Math.floor((nowMs - new Date(feature.lastModifiedDate || feature.created_date).getTime()) / 86400_000)
-        );
+        const anchorMs = new Date(feature.lastModifiedDate || feature.created_date).getTime();
+        const diffMs = Number.isFinite(anchorMs) ? nowMs - anchorMs : 0;
+        const daysSinceChange = Math.max(0, Math.floor(diffMs / 86400_000));
         const prodCells = cells.filter((c) => c.isProduction);
         const nonProdCells = cells.filter((c) => !c.isProduction);
 

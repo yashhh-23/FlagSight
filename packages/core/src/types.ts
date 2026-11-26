@@ -78,6 +78,7 @@ export interface VariantLensScanResult {
   targetUrl: string;
   timestamp: string;
   reports: VariantAuditReport[];
+  isSimulationResult?: boolean;
 }
 
 export interface DriftScanResult {

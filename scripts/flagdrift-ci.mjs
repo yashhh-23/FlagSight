@@ -11,6 +11,7 @@ import os from 'os';
 import { execFileSync } from 'child_process';
 import {
   fetchFlagsmithFeatures,
+  fetchFlagsmithTags,
   fetchLiveFlags,
   parseAndValidateRemoteRepoUrl,
   scanDirectory,
@@ -24,7 +25,7 @@ const args = process.argv.slice(2);
 function getArg(name, envName, defaultValue = '') {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === `--${name}` && args[i + 1]) return args[i + 1];
-    if (args[i].startsWith(`--${name}=`)) return args[i].split('=')[1];
+    if (args[i].startsWith(`--${name}=`)) return args[i].slice(`--${name}=`.length);
   }
   return process.env[envName] || defaultValue;
 }
@@ -87,13 +88,23 @@ function resolvePrNumber() {
 
 async function main() {
   try {
-    const flagsmithFeatures = await fetchFlagsmithFeatures({ apiUrl, adminToken, projectId });
-    const liveFlags = await fetchLiveFlags({ apiUrl, environmentKey });
+    const [flagsmithFeatures, projectTags, liveFlags] = await Promise.all([
+      fetchFlagsmithFeatures({ apiUrl, adminToken, projectId }),
+      fetchFlagsmithTags({ apiUrl, adminToken, projectId }),
+      fetchLiveFlags({ apiUrl, environmentKey }),
+    ]);
+
+    const tagLabelById = new Map();
+    for (const tag of projectTags) {
+      if (tag && tag.id !== undefined && tag.label) {
+        tagLabelById.set(tag.id, tag.label);
+      }
+    }
 
     const featureMap = new Map();
-    for (const f of flagsmithFeatures) {
+    for (const f of flagsmithFeatures.filter((feat) => !feat.is_archived)) {
       const resolvedTagLabels = (f.tags || [])
-        .map((t) => (typeof t === 'string' ? t : t?.label))
+        .map((t) => (typeof t === 'number' ? tagLabelById.get(t) : typeof t === 'string' ? t : t?.label))
         .filter(Boolean);
       featureMap.set(f.name, { ...f, resolvedTagLabels });
     }
@@ -228,7 +239,7 @@ async function main() {
         markdownOutput += `\n`;
       }
 
-      markdownOutput += `---\n*Generated automatically by [FlagSight / FlagDrift Guardian](https://github.com/flagsight/flagsight) CI/CD Automation Engine.*`;
+      markdownOutput += `---\n*Generated automatically by [FlagSight / FlagDrift Guardian](https://github.com/yashhh-23/FlagSight) CI/CD Automation Engine.*`;
 
       // Write report artifact, real AST unified diff cleanup patch (when available), and GitHub Actions Step Summary
       try {
@@ -265,30 +276,43 @@ async function main() {
 
       if (githubToken && githubRepo && prNumber) {
 
-        // Post or update single non-duplicative PR comment
+        // Post or update single non-duplicative PR comment (with pagination for >30 comments)
         try {
-          const commentsUrl = `https://api.github.com/repos/${githubRepo}/issues/${prNumber}/comments`;
-          const commentsRes = await fetch(commentsUrl, {
-            headers: {
-              'Authorization': `Bearer ${githubToken}`,
-              'Accept': 'application/vnd.github.v3+json',
-              'User-Agent': 'FlagGuard-Action',
-            },
-          });
+          const baseCommentsUrl = `https://api.github.com/repos/${githubRepo}/issues/${prNumber}/comments`;
+          const ghHeaders = {
+            'Authorization': `Bearer ${githubToken}`,
+            'Accept': 'application/vnd.github.v3+json',
+            'User-Agent': 'FlagGuard-Action',
+          };
 
-          if (commentsRes.ok) {
-            const existingComments = await commentsRes.json();
-            const existing = Array.isArray(existingComments)
-              ? existingComments.find((c) => c.body && c.body.includes(marker))
-              : null;
+          let existing = null;
+          let listOk = true;
+          let listStatus = 200;
+          let page = 1;
+          const MAX_COMMENT_PAGES = 10;
 
+          while (page <= MAX_COMMENT_PAGES) {
+            const commentsRes = await fetch(`${baseCommentsUrl}?per_page=100&page=${page}`, {
+              headers: ghHeaders,
+            });
+            if (!commentsRes.ok) {
+              listOk = false;
+              listStatus = commentsRes.status;
+              break;
+            }
+            const pageComments = await commentsRes.json();
+            if (!Array.isArray(pageComments) || pageComments.length === 0) break;
+            existing = pageComments.find((c) => c.body && c.body.includes(marker)) || null;
+            if (existing || pageComments.length < 100) break;
+            page++;
+          }
+
+          if (listOk) {
             if (existing) {
               const patchRes = await fetch(`https://api.github.com/repos/${githubRepo}/issues/comments/${existing.id}`, {
                 method: 'PATCH',
                 headers: {
-                  'Authorization': `Bearer ${githubToken}`,
-                  'Accept': 'application/vnd.github.v3+json',
-                  'User-Agent': 'FlagGuard-Action',
+                  ...ghHeaders,
                   'Content-Type': 'application/json',
                 },
                 body: JSON.stringify({ body: markdownOutput }),
@@ -299,12 +323,10 @@ async function main() {
                 console.warn(`⚠️ Failed to update PR comment #${existing.id} (${patchRes.status})`);
               }
             } else {
-              const postRes = await fetch(commentsUrl, {
+              const postRes = await fetch(baseCommentsUrl, {
                 method: 'POST',
                 headers: {
-                  'Authorization': `Bearer ${githubToken}`,
-                  'Accept': 'application/vnd.github.v3+json',
-                  'User-Agent': 'FlagGuard-Action',
+                  ...ghHeaders,
                   'Content-Type': 'application/json',
                 },
                 body: JSON.stringify({ body: markdownOutput }),
@@ -316,7 +338,7 @@ async function main() {
               }
             }
           } else {
-            console.warn(`⚠️ Could not list PR comments (${commentsRes.status})`);
+            console.warn(`⚠️ Could not list PR comments (${listStatus})`);
           }
         } catch (commentErr) {
           console.warn('⚠️ Could not post PR comment:', commentErr.message);

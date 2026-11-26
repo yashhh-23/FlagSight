@@ -90,7 +90,7 @@ export async function validateTargetHost(parsedUrl: URL): Promise<void> {
 
   if (allowlistedHosts.has(hostname)) {
     const targetPort = parsedUrl.port || (parsedUrl.protocol === 'https:' ? '443' : '80');
-    if (hostname !== configuredDemoHost && !allowedLocalPorts.has(targetPort)) {
+    if (!allowedLocalPorts.has(targetPort)) {
       const err = new Error(
         `Local target port "${targetPort}" on "${parsedUrl.hostname}" is blocked by SSRF policy. Allowed local ports: ${Array.from(allowedLocalPorts).join(', ')}.`
       );
@@ -125,9 +125,16 @@ export async function validateTargetHost(parsedUrl: URL): Promise<void> {
     throw err;
   }
 
-  // Resolve DNS to prevent hostnames aliasing to private/metadata IPs
+  // Resolve DNS to prevent hostnames aliasing to private/metadata IPs (fail closed on DNS errors)
   try {
     const addresses = await dns.promises.lookup(hostname, { all: true });
+    if (!addresses || addresses.length === 0) {
+      const err = new Error(
+        `Target host "${parsedUrl.hostname}" did not resolve to any IP address and is blocked by SSRF policy.`
+      );
+      (err as any).status = 400;
+      throw err;
+    }
     for (const entry of addresses) {
       if (isForbiddenIp(entry.address)) {
         const err = new Error(
@@ -138,7 +145,12 @@ export async function validateTargetHost(parsedUrl: URL): Promise<void> {
       }
     }
   } catch (err: any) {
-    if (err.status === 400) throw err;
+    if (err?.status === 400) throw err;
+    const wrapped = new Error(
+      `DNS resolution failed for target host "${parsedUrl.hostname}": ${err?.message || 'unknown error'}. Blocked by SSRF policy.`
+    );
+    (wrapped as any).status = 400;
+    throw wrapped;
   }
 }
 
@@ -286,6 +298,7 @@ export class VariantLensService {
       targetUrl,
       timestamp: new Date().toISOString(),
       reports,
+      isSimulationResult: Boolean(identitySimulation?.environmentKey),
     };
   }
 
@@ -298,29 +311,11 @@ export class VariantLensService {
     callerOrigin?: string,
     bundleOverride?: Record<string, { enabled: boolean; value: any }>
   ): Promise<VariantAuditReport> {
-    // Map external public app URL to internal Docker service URL only when running inside Docker
-    const parsedOverride = new URL(targetUrl);
-    const runningInDocker = Boolean(process.env.DEMO_APP_URL) || fs.existsSync('/.dockerenv');
-    if (runningInDocker) {
-      try {
-        const publicDemo = new URL(config.demoAppPublicUrl);
-        const internalDemo = new URL(config.demoAppUrl);
-        const publicPort = publicDemo.port || (publicDemo.protocol === 'https:' ? '443' : '80');
-        const targetPort = parsedOverride.port || (parsedOverride.protocol === 'https:' ? '443' : '80');
-        if (
-          (parsedOverride.hostname === publicDemo.hostname || parsedOverride.hostname === '127.0.0.1') &&
-          targetPort === publicPort
-        ) {
-          parsedOverride.protocol = internalDemo.protocol;
-          parsedOverride.host = internalDemo.host;
-        }
-      } catch {
-        // Keep original URL if config URLs are non-standard
-      }
-    }
+    // Preserve public URL (for browser iframes / open-tab links) separate from internal Docker Playwright URL
+    const publicParsed = new URL(targetUrl);
     if (!bundleOverride) {
-      parsedOverride.searchParams.set('__fg_flag', featureKey);
-      parsedOverride.searchParams.set('__fg_val', variant);
+      publicParsed.searchParams.set('__fg_flag', featureKey);
+      publicParsed.searchParams.set('__fg_val', variant);
     } else {
       // For multi-flag simulations, also include __fg_bundle in the URL when size allows (under 4KB).
       // This allows the frontend Live Preview iframe (and external tabs) to load the overridden flags directly,
@@ -328,13 +323,34 @@ export class VariantLensService {
       try {
         const serialized = JSON.stringify(bundleOverride);
         if (serialized.length <= 4096) {
-          parsedOverride.searchParams.set('__fg_bundle', serialized);
+          publicParsed.searchParams.set('__fg_bundle', serialized);
         }
       } catch {
         // Fall back to bare targetUrl
       }
     }
-    const variantUrl = parsedOverride.toString();
+    const publicReportUrl = publicParsed.toString();
+
+    const internalParsed = new URL(publicReportUrl);
+    const runningInDocker = Boolean(process.env.DEMO_APP_URL) || fs.existsSync('/.dockerenv');
+    if (runningInDocker) {
+      try {
+        const publicDemo = new URL(config.demoAppPublicUrl);
+        const internalDemo = new URL(config.demoAppUrl);
+        const publicPort = publicDemo.port || (publicDemo.protocol === 'https:' ? '443' : '80');
+        const targetPort = internalParsed.port || (internalParsed.protocol === 'https:' ? '443' : '80');
+        if (
+          (internalParsed.hostname === publicDemo.hostname || internalParsed.hostname === '127.0.0.1') &&
+          targetPort === publicPort
+        ) {
+          internalParsed.protocol = internalDemo.protocol;
+          internalParsed.host = internalDemo.host;
+        }
+      } catch {
+        // Keep original URL if config URLs are non-standard
+      }
+    }
+    const internalNavUrl = internalParsed.toString();
 
     const consoleErrors: string[] = [];
     const uncaughtExceptions: string[] = [];
@@ -379,30 +395,17 @@ export class VariantLensService {
         uncaughtExceptions.push(err.message);
       });
 
-      // Navigate with networkidle wait strategy (only fall back on timeouts; rethrow network/DNS errors)
-      let response = null;
-      try {
-        response = await page.goto(variantUrl, {
-          waitUntil: 'networkidle',
-          timeout: 12000,
-        });
-      } catch (navErr: any) {
-        const isTimeout =
-          navErr?.name === 'TimeoutError' ||
-          /timeout/i.test(navErr?.message || '');
-        if (!isTimeout) {
-          throw navErr;
-        }
-
-        // Fall back to 'load' if page keeps long-lived background connections open
-        response = await page.goto(variantUrl, {
-          waitUntil: 'load',
-          timeout: 8000,
-        });
-      }
+      // Navigate once using 'load' (max 12s), then settle up to 3s for networkidle without reloading
+      const response = await page.goto(internalNavUrl, {
+        waitUntil: 'load',
+        timeout: 12000,
+      });
+      await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {
+        // Proceed if long-lived background connections remain active
+      });
 
       if (!response) {
-        throw new Error(`Navigation to ${variantUrl} returned no HTTP response.`);
+        throw new Error(`Navigation to ${publicReportUrl} returned no HTTP response.`);
       }
 
       // Detect X-Frame-Options or restrictive CSP framing policies (Edge Case: Iframe Blocking)
@@ -509,7 +512,7 @@ export class VariantLensService {
 
       return {
         variant,
-        url: variantUrl,
+        url: publicReportUrl,
         passed,
         score,
         viewport,
@@ -524,7 +527,7 @@ export class VariantLensService {
       console.error(`[VariantLens] Error testing variant "${variant}":`, err.message);
       return {
         variant,
-        url: variantUrl,
+        url: publicReportUrl,
         passed: false,
         score: 0,
         viewport,

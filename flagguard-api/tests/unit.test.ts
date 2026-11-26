@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import dns from 'node:dns';
 import { pathToFileURL } from 'node:url';
 import {
   formatFlagsmithAuthHeader,
@@ -775,5 +776,185 @@ test('DriftScannerService.runScan computes forgottenRollout, prodOnlyEnabled, an
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('SSRF validateTargetHost blocks forbidden ports on demo-app and fails closed on DNS errors', async (t) => {
+  // Forbidden port on configuredDemoHost (only 3001 is allowed for demo-app)
+  await assert.rejects(() => validateTargetHost(new URL('http://demo-app:5432')), /SSRF/);
+
+  // Fail closed when DNS resolution fails (ENOTFOUND)
+  t.mock.method(dns.promises, 'lookup', async () => {
+    const err: any = new Error('getaddrinfo ENOTFOUND nonexistent.example');
+    err.code = 'ENOTFOUND';
+    throw err;
+  });
+  await assert.rejects(() => validateTargetHost(new URL('https://nonexistent.example/app')), /DNS resolution failed|SSRF/i);
+});
+
+test('DriftScanner ignores segment/identity FeatureState overrides, avoids FEATURE_STATE ID collision, and guards bad dates/regex', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-drift-overrides-'));
+  fs.writeFileSync(path.join(tmpDir, 'app.ts'), "flagsmith.hasFeature('matrix_flag');\n", 'utf-8');
+
+  const scanner = new DriftScannerService('http://flagsmith.local:8000/api/v1', 'org-key');
+  const { config: appCfg } = await import('../src/config');
+  const prevPattern = appCfg.productionEnvPattern;
+  appCfg.productionEnvPattern = '[unclosed-regex';
+
+  (scanner as any).flagsmithClient = {
+    getFeatures: async () => [
+      { id: 2, name: 'matrix_flag', type: 'STANDARD', default_enabled: false, initial_value: 'default', created_date: 'invalid-date-string' },
+      { id: 3, name: 'no_audit_bad_date', type: 'STANDARD', default_enabled: false, initial_value: null, created_date: 'not-a-valid-date' },
+    ],
+    getProjectTags: async () => [],
+    getProjectAuditLogs: async () => [
+      // FeatureState primary key id=2 must NOT falsely match Feature id=2 when object type is FEATURE_STATE
+      { id: 500, created_date: '2026-11-26T00:00:00Z', log: 'Updated unrelated feature state', related_object_id: 2, related_object_type: 'FEATURE_STATE', author: { email: 'wrong@example.com' } },
+      // EF_VERSION log matched cleanly by word-boundary feature name
+      { id: 501, created_date: new Date().toISOString(), log: 'Published EF_VERSION for matrix_flag', related_object_id: 9999, related_object_type: 'EF_VERSION', author: { email: 'ver@example.com' } },
+    ],
+    getEnvironments: async () => [
+      { id: 10, name: 'Development', api_key: 'dev-key' },
+      { id: 20, name: 'Production', api_key: 'prod-key' },
+    ],
+    getLiveFlags: async () => [],
+    getEnvironmentFeatureStates: async (envKey: string) => {
+      if (envKey === 'dev-key') {
+        return [
+          // Segment override comes FIRST in API response (must be ignored!)
+          { id: 91, feature: 2, feature_segment: 12, identity: null, enabled: true, feature_state_value: 'seg-val' },
+          // Base environment state
+          { id: 92, feature: 2, feature_segment: null, identity: null, enabled: false, feature_state_value: 'base-dev' },
+        ];
+      }
+      return [
+        { id: 93, feature: 2, feature_segment: null, identity: 77, enabled: true, feature_state_value: 'id-val' },
+        { id: 94, feature: 2, feature_segment: null, identity: null, enabled: false, feature_state_value: 'base-prod' },
+      ];
+    },
+  };
+
+  try {
+    const result = await scanner.runScan({
+      projectId: 1,
+      environmentKey: 'dev-key',
+      repoPathOrUrl: tmpDir,
+      staleDaysThreshold: 30,
+    });
+
+    const row = result.crossEnvironmentMatrix?.find((r) => r.flagKey === 'matrix_flag');
+    const badDateRow = result.crossEnvironmentMatrix?.find((r) => r.flagKey === 'no_audit_bad_date');
+    assert.ok(row);
+    assert.equal(row.environments[0].enabled, false);
+    assert.equal(row.environments[0].value, 'base-dev');
+    assert.equal(row.environments[1].enabled, false);
+    assert.equal(row.environments[1].value, 'base-prod');
+    assert.equal(row.environments[1].isProduction, true);
+    assert.equal(row.lastModifiedBy, 'ver@example.com');
+    assert.equal(row.daysSinceChange, 0);
+    assert.equal(badDateRow?.daysSinceChange, 0);
+  } finally {
+    appCfg.productionEnvPattern = prevPattern;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('astCleanup supports useFlagsmithOverride hooks and rejects unbound identifier false matches', () => {
+  const hookSource = [
+    "const legacyBanner = useFlagsmithOverride('legacy_banner', false);",
+    'export function Page() {',
+    '  return (',
+    '    <div>',
+    '      {legacyBanner.enabled && <span>Legacy Promo</span>}',
+    "      <button>{legacyBanner.enabled ? 'Active' : 'Off'}</button>",
+    '    </div>',
+    '  );',
+    '}',
+  ].join('\n');
+
+  const hookDiff = generateAstCleanupPatchForContent('demo-app/src/app/page.tsx', hookSource, 'legacy_banner');
+  assert.match(hookDiff, /^-      \{legacyBanner\.enabled && <span>Legacy Promo<\/span>\}/m);
+  assert.match(hookDiff, /^\+      <button>\{'Off'\}<\/button>/m);
+
+  // Unbound variable named identically to flagKey must NOT generate a false cleanup patch
+  const unboundSource = "const legacy_banner = getDynamicFlag();\nif (flagsmith.hasFeature(legacy_banner)) { keepDynamic(); }\n";
+  const unboundDiff = generateAstCleanupPatchForContent('src/dynamic.ts', unboundSource, 'legacy_banner');
+  assert.equal(unboundDiff, '');
+});
+
+test('scripts/core/driftEngine resolves project names, preserves API origin on pagination, and fetches tags', async (t) => {
+  const enginePath = path.resolve(__dirname, '../../../scripts/core/driftEngine.mjs');
+  const engineUrl = pathToFileURL(enginePath).href;
+  const dynamicImport = new Function('spec', 'return import(spec)');
+  const { fetchFlagsmithFeatures, fetchFlagsmithTags } = await dynamicImport(engineUrl);
+
+  const requestedUrls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requestedUrls.push(String(url));
+    if (String(url) === 'https://fs.custom.example/api/v1/projects/') {
+      return {
+        ok: true,
+        json: async () => ({
+          results: [{ id: 7, name: 'FlagSight Demo' }],
+          next: null,
+        }),
+      };
+    }
+    if (String(url) === 'https://fs.custom.example/api/v1/projects/7/features/') {
+      return {
+        ok: true,
+        json: async () => ({
+          results: [{ id: 10, name: 'flag_one', tags: [5] }],
+          // Internal host returned by DRF should be rewritten to https://fs.custom.example
+          next: 'http://internal-flagsmith:8000/api/v1/projects/7/features/?page=2',
+        }),
+      };
+    }
+    if (String(url) === 'https://fs.custom.example/api/v1/projects/7/features/?page=2') {
+      return {
+        ok: true,
+        json: async () => ({
+          results: [{ id: 11, name: 'flag_two', tags: [] }],
+          next: null,
+        }),
+      };
+    }
+    if (String(url) === 'https://fs.custom.example/api/v1/projects/7/tags/') {
+      return {
+        ok: true,
+        json: async () => [{ id: 5, label: 'permanent' }],
+      };
+    }
+    throw new Error(`Unexpected fetch ${url}`);
+  });
+
+  const features = await fetchFlagsmithFeatures({
+    apiUrl: 'https://fs.custom.example/api/v1',
+    adminToken: 'org-token',
+    projectId: 'FlagSight Demo',
+  });
+  assert.deepEqual(
+    features.map((f: any) => f.name),
+    ['flag_one', 'flag_two']
+  );
+
+  const tags = await fetchFlagsmithTags({
+    apiUrl: 'https://fs.custom.example/api/v1',
+    adminToken: 'org-token',
+    projectId: 7,
+  });
+  assert.deepEqual(tags, [{ id: 5, label: 'permanent' }]);
+});
+
+test('classifyFlags guards invalid created_date against NaN daysActive', () => {
+  const codeFlags = new Map([
+    ['broken_date_flag', [{ flagKey: 'broken_date_flag', filePath: 'a.ts', lineNumber: 1, lineContent: '', patternType: 'hasFeature' }]],
+  ]);
+  const featureMap = new Map([
+    ['broken_date_flag', { id: 1, name: 'broken_date_flag', type: 'STANDARD', created_date: 'not-a-valid-date', default_enabled: true }],
+  ]);
+
+  const res = classifyFlags({ codeFlags, featureMap, staleDaysThreshold: 0 });
+  assert.equal(res.stales.length, 1);
+  assert.equal(res.stales[0].daysActive, 0);
 });
 
