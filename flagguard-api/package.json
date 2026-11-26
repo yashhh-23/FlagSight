@@ -1,0 +1,31 @@
+{
+  "name": "flagguard-api",
+  "version": "1.0.0",
+  "description": "FlagGuard Studio Backend Engine - Drift Scanner & VariantLens A11y Auditor",
+  "main": "dist/src/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/src/index.js",
+    "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
+    "pretest": "npm --prefix .. --workspace=@flagsight/core run build",
+    "test": "tsc && node --test dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "@axe-core/playwright": "4.9.1",
+    "@flagsight/core": "*",
+    "axios": "^1.7.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "fast-glob": "^3.3.2",
+    "ignore": "^5.3.1",
+    "playwright": "1.44.0",
+    "typescript": "^5.4.5"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/node": "^20.12.12",
+    "ts-node-dev": "^2.0.0"
+  }
+}

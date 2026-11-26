@@ -1,0 +1,148 @@
+import { Request, Response, NextFunction } from 'express';
+import { config } from '../config';
+
+/**
+ * Security headers middleware (equivalent to Helmet defaults for API responses)
+ */
+export function securityHeaders(_req: Request, res: Response, next: NextFunction) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-XSS-Protection', '0');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  next();
+}
+
+/**
+ * Sliding-window per-IP rate limiter for resource-intensive scan endpoints
+ */
+export function createRateLimiter(options: { windowMs: number; max: number }) {
+  const hits = new Map<string, number[]>();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const cutoff = now - options.windowMs;
+
+    // Periodic sweep to prevent unbounded Map growth across distinct IPs
+    if (hits.size > 500) {
+      for (const [k, ts] of hits.entries()) {
+        const active = ts.filter((t) => t > cutoff);
+        if (active.length === 0) hits.delete(k);
+        else hits.set(k, active);
+      }
+    }
+
+    const timestamps = (hits.get(ip) || []).filter((t) => t > cutoff);
+    if (timestamps.length >= options.max) {
+      hits.set(ip, timestamps);
+      return res.status(429).json({
+        error: 'Too many scan requests. Please wait before launching another audit.',
+      });
+    }
+
+    timestamps.push(now);
+    hits.set(ip, timestamps);
+    next();
+  };
+}
+
+export const scanRateLimiter = createRateLimiter({
+  windowMs: config.scanRateLimitWindowMs,
+  max: config.scanRateLimitMax,
+});
+
+export function validateDriftPayload(body: any) {
+  if (!body || typeof body !== 'object') {
+    const err: any = new Error('Request body must be a JSON object');
+    err.status = 400;
+    throw err;
+  }
+  const { projectId, environmentKey, repoPathOrUrl, branch, staleDaysThreshold, includeGlobs, excludeGlobs } = body;
+  if (!projectId || (typeof projectId !== 'string' && typeof projectId !== 'number')) {
+    const err: any = new Error('Missing or invalid required field: projectId');
+    err.status = 400;
+    throw err;
+  }
+  let parsedThreshold: number | undefined;
+  if (staleDaysThreshold !== undefined && staleDaysThreshold !== null && staleDaysThreshold !== '') {
+    parsedThreshold = Number(staleDaysThreshold);
+    if (!Number.isFinite(parsedThreshold) || parsedThreshold < 0) {
+      const err: any = new Error('staleDaysThreshold must be a non-negative finite number');
+      err.status = 400;
+      throw err;
+    }
+  }
+  if (typeof repoPathOrUrl === 'string' && repoPathOrUrl.includes('..')) {
+    const err: any = new Error('Invalid repoPathOrUrl: path traversal ("..") is not permitted');
+    err.status = 400;
+    throw err;
+  }
+  return {
+    projectId,
+    environmentKey: typeof environmentKey === 'string' ? environmentKey : undefined,
+    repoPathOrUrl: typeof repoPathOrUrl === 'string' ? repoPathOrUrl : undefined,
+    branch: typeof branch === 'string' ? branch : undefined,
+    staleDaysThreshold: parsedThreshold,
+    includeGlobs: Array.isArray(includeGlobs) ? includeGlobs : undefined,
+    excludeGlobs: Array.isArray(excludeGlobs) ? excludeGlobs : undefined,
+  };
+}
+
+export function validateLensPayload(body: any) {
+  if (!body || typeof body !== 'object') {
+    const err: any = new Error('Request body must be a JSON object');
+    err.status = 400;
+    throw err;
+  }
+  const { targetUrl, featureKey, variants, viewport, identitySimulation } = body;
+  if (!targetUrl || typeof targetUrl !== 'string') {
+    const err: any = new Error('Missing or invalid required field: targetUrl');
+    err.status = 400;
+    throw err;
+  }
+  try {
+    new URL(targetUrl);
+  } catch {
+    const err: any = new Error('Invalid targetUrl: must be a valid URL');
+    err.status = 400;
+    throw err;
+  }
+  if (!featureKey || typeof featureKey !== 'string') {
+    const err: any = new Error('Missing or invalid required field: featureKey');
+    err.status = 400;
+    throw err;
+  }
+  if (!Array.isArray(variants) || variants.length === 0 || !variants.every((v) => typeof v === 'string')) {
+    const err: any = new Error('variants must be a non-empty array of strings');
+    err.status = 400;
+    throw err;
+  }
+  if (variants.length > 10) {
+    const err: any = new Error('Maximum 10 variants are allowed per audit');
+    err.status = 400;
+    throw err;
+  }
+  if (viewport !== undefined && viewport !== 'desktop' && viewport !== 'mobile') {
+    const err: any = new Error('Invalid viewport: must be "desktop" or "mobile"');
+    err.status = 400;
+    throw err;
+  }
+  const normalizedSim =
+    identitySimulation && typeof identitySimulation === 'object' && typeof identitySimulation.environmentKey === 'string'
+      ? {
+          environmentKey: identitySimulation.environmentKey,
+          identifier: typeof identitySimulation.identifier === 'string' ? identitySimulation.identifier : 'flagsight-simulator',
+          traits: Array.isArray(identitySimulation.traits) ? identitySimulation.traits : [],
+          segmentName: typeof identitySimulation.segmentName === 'string' ? identitySimulation.segmentName : undefined,
+        }
+      : undefined;
+
+  return {
+    targetUrl,
+    featureKey,
+    variants,
+    viewport: viewport === 'mobile' ? ('mobile' as const) : ('desktop' as const),
+    ...(normalizedSim ? { identitySimulation: normalizedSim } : {}),
+  };
+}
