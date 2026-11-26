@@ -1,0 +1,351 @@
+import fs from 'fs';
+import path from 'path';
+import ts from 'typescript';
+import { CodeFlagReference } from '@flagsight/core';
+
+interface TextEdit {
+  start: number;
+  end: number;
+  replacement: string;
+}
+
+const FLAG_SDK_CALLS = new Set([
+  'hasFeature',
+  'has_feature',
+  'isFeatureEnabled',
+  'is_feature_enabled',
+  'isFeatureActive',
+  'featureEnabled',
+  'getFeatureState',
+]);
+
+function isFlagCallForKey(
+  node: ts.Expression,
+  flagKey: string,
+  sourceFile: ts.SourceFile,
+  constStrings: Map<string, string>,
+  constObjects: Map<string, Map<string, string>>
+): boolean {
+  if (!ts.isCallExpression(node) || node.arguments.length === 0) return false;
+  let methodName = '';
+  if (ts.isIdentifier(node.expression)) {
+    methodName = node.expression.text;
+  } else if (ts.isPropertyAccessExpression(node.expression)) {
+    methodName = node.expression.name.text;
+  }
+  if (!FLAG_SDK_CALLS.has(methodName)) return false;
+
+  const firstArg = node.arguments[0];
+  if (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg)) {
+    return firstArg.text === flagKey;
+  }
+  if (ts.isIdentifier(firstArg) && constStrings.get(firstArg.text) === flagKey) {
+    return true;
+  }
+  if (ts.isPropertyAccessExpression(firstArg) && ts.isIdentifier(firstArg.expression)) {
+    const objMap = constObjects.get(firstArg.expression.text);
+    if (objMap?.get(firstArg.name.text) === flagKey) {
+      return true;
+    }
+  }
+  return firstArg.getText(sourceFile).replace(/['"`]/g, '') === flagKey;
+}
+
+function unwrapStatementOrBlock(stmt: ts.Statement, content: string, outerStartOffset: number): string {
+  if (ts.isBlock(stmt)) {
+    const inner = content.slice(stmt.getStart() + 1, stmt.getEnd() - 1);
+    const stripped = inner.replace(/^\r?\n/, '').replace(/\r?\n[ \t]*$/, '');
+    // Determine outer `if` statement's leading indentation on its line
+    const lineStart = content.lastIndexOf('\n', Math.max(0, outerStartOffset - 1)) + 1;
+    const outerIndentMatch = content.slice(lineStart, outerStartOffset).match(/^[ \t]*/);
+    const outerIndent = outerIndentMatch ? outerIndentMatch[0] : '';
+
+    const rawLines = stripped.split(/\r?\n/);
+    const nonEmptyIndents = rawLines
+      .filter((l) => l.trim().length > 0)
+      .map((l) => (l.match(/^[ \t]*/) || [''])[0].length);
+    const minBlockIndent = nonEmptyIndents.length > 0 ? Math.min(...nonEmptyIndents) : 0;
+
+    return rawLines
+      .map((line, idx) => {
+        if (line.trim().length === 0) return '';
+        const dedented = line.slice(Math.min(minBlockIndent, line.length));
+        return idx === 0 ? dedented : `${outerIndent}${dedented}`;
+      })
+      .join('\n');
+  }
+  return content.slice(stmt.getStart(), stmt.getEnd());
+}
+
+type DiffOp = { type: ' ' | '-' | '+'; line: string; origIdx?: number; nextIdx?: number };
+
+function computeLineOps(origLines: string[], nextLines: string[]): DiffOp[] {
+  let prefix = 0;
+  while (prefix < origLines.length && prefix < nextLines.length && origLines[prefix] === nextLines[prefix]) {
+    prefix++;
+  }
+  let origSuffix = origLines.length - 1;
+  let nextSuffix = nextLines.length - 1;
+  while (origSuffix >= prefix && nextSuffix >= prefix && origLines[origSuffix] === nextLines[nextSuffix]) {
+    origSuffix--;
+    nextSuffix--;
+  }
+
+  const ops: DiffOp[] = [];
+  for (let i = 0; i < prefix; i++) {
+    ops.push({ type: ' ', line: origLines[i], origIdx: i, nextIdx: i });
+  }
+
+  const m = origSuffix - prefix + 1;
+  const n = nextSuffix - prefix + 1;
+
+  if (m * n <= 2_000_000) {
+    const dp = new Int32Array((m + 1) * (n + 1));
+    const cols = n + 1;
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (origLines[prefix + i] === nextLines[prefix + j]) {
+          dp[i * cols + j] = 1 + dp[(i + 1) * cols + (j + 1)];
+        } else {
+          dp[i * cols + j] = Math.max(dp[(i + 1) * cols + j], dp[i * cols + (j + 1)]);
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (origLines[prefix + i] === nextLines[prefix + j]) {
+        ops.push({ type: ' ', line: origLines[prefix + i], origIdx: prefix + i, nextIdx: prefix + j });
+        i++;
+        j++;
+      } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
+        ops.push({ type: '-', line: origLines[prefix + i], origIdx: prefix + i });
+        i++;
+      } else {
+        ops.push({ type: '+', line: nextLines[prefix + j], nextIdx: prefix + j });
+        j++;
+      }
+    }
+    while (i < m) {
+      ops.push({ type: '-', line: origLines[prefix + i], origIdx: prefix + i });
+      i++;
+    }
+    while (j < n) {
+      ops.push({ type: '+', line: nextLines[prefix + j], nextIdx: prefix + j });
+      j++;
+    }
+  } else {
+    for (let i = prefix; i <= origSuffix; i++) {
+      ops.push({ type: '-', line: origLines[i], origIdx: i });
+    }
+    for (let j = prefix; j <= nextSuffix; j++) {
+      ops.push({ type: '+', line: nextLines[j], nextIdx: j });
+    }
+  }
+
+  for (let i = origSuffix + 1, j = nextSuffix + 1; i < origLines.length; i++, j++) {
+    ops.push({ type: ' ', line: origLines[i], origIdx: i, nextIdx: j });
+  }
+  return ops;
+}
+
+/**
+ * Generates a multi-hunk unified diff patch (`git apply` compatible) removing zombie flag branches in TS/JS files
+ */
+export function buildUnifiedDiff(relPath: string, original: string, updated: string): string {
+  if (original === updated) return '';
+  const origLines = original.split(/\r?\n/);
+  const nextLines = updated.split(/\r?\n/);
+  const ops = computeLineOps(origLines, nextLines);
+  const CONTEXT = 2;
+
+  // Identify changed op indices and build merged hunk ranges
+  const changeIndices: number[] = [];
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i].type !== ' ') changeIndices.push(i);
+  }
+  if (changeIndices.length === 0) return '';
+
+  const hunks: Array<{ start: number; end: number }> = [];
+  for (const idx of changeIndices) {
+    const start = Math.max(0, idx - CONTEXT);
+    const end = Math.min(ops.length - 1, idx + CONTEXT);
+    const prev = hunks[hunks.length - 1];
+    if (prev && start <= prev.end + 1) {
+      prev.end = Math.max(prev.end, end);
+    } else {
+      hunks.push({ start, end });
+    }
+  }
+
+  const lines: string[] = [`--- a/${relPath}`, `+++ b/${relPath}`];
+
+  for (const hunk of hunks) {
+    const slice = ops.slice(hunk.start, hunk.end + 1);
+    const firstOrig = slice.find((o) => o.origIdx !== undefined)?.origIdx ?? 0;
+    const firstNext = slice.find((o) => o.nextIdx !== undefined)?.nextIdx ?? 0;
+    const origCount = slice.filter((o) => o.type !== '+').length;
+    const nextCount = slice.filter((o) => o.type !== '-').length;
+    lines.push(`@@ -${firstOrig + 1},${origCount} +${firstNext + 1},${nextCount} @@`);
+    for (const op of slice) {
+      lines.push(`${op.type}${op.line}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+export function generateAstCleanupPatchForContent(
+  relPath: string,
+  content: string,
+  flagKey: string
+): string {
+  const scriptKind = relPath.endsWith('.tsx')
+    ? ts.ScriptKind.TSX
+    : relPath.endsWith('.jsx')
+    ? ts.ScriptKind.JSX
+    : relPath.endsWith('.ts')
+    ? ts.ScriptKind.TS
+    : ts.ScriptKind.JS;
+
+  const sourceFile = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, scriptKind);
+  const edits: TextEdit[] = [];
+  const constStrings = new Map<string, string>();
+  const constObjects = new Map<string, Map<string, string>>();
+
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isVariableDeclarationList(node.parent) &&
+      (node.parent.flags & ts.NodeFlags.Const) !== 0 &&
+      ts.isIdentifier(node.name) &&
+      node.initializer
+    ) {
+      if (ts.isStringLiteral(node.initializer) || ts.isNoSubstitutionTemplateLiteral(node.initializer)) {
+        constStrings.set(node.name.text, node.initializer.text);
+      } else if (ts.isObjectLiteralExpression(node.initializer)) {
+        const props = new Map<string, string>();
+        for (const prop of node.initializer.properties) {
+          if (
+            ts.isPropertyAssignment(prop) &&
+            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+            (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer))
+          ) {
+            props.set(prop.name.text, prop.initializer.text);
+          }
+        }
+        if (props.size > 0) {
+          constObjects.set(node.name.text, props);
+        }
+      }
+    }
+
+    if (ts.isIfStatement(node)) {
+      const expr = node.expression;
+      // Case 1: if (flagsmith.hasFeature('zombie')) { dead } [else { keep }]
+      if (isFlagCallForKey(expr, flagKey, sourceFile, constStrings, constObjects)) {
+        const replacement = node.elseStatement
+          ? unwrapStatementOrBlock(node.elseStatement, content, node.getStart(sourceFile))
+          : '';
+        let end = node.getEnd();
+        if (!replacement && (content[end] === '\r' || content[end] === '\n')) {
+          end += content[end] === '\r' && content[end + 1] === '\n' ? 2 : 1;
+        }
+        edits.push({ start: node.getStart(sourceFile), end, replacement });
+        return;
+      }
+      // Case 2: if (!flagsmith.hasFeature('zombie')) { keep }
+      if (
+        ts.isPrefixUnaryExpression(expr) &&
+        expr.operator === ts.SyntaxKind.ExclamationToken &&
+        isFlagCallForKey(expr.operand, flagKey, sourceFile, constStrings, constObjects)
+      ) {
+        const replacement = unwrapStatementOrBlock(node.thenStatement, content, node.getStart(sourceFile));
+        edits.push({ start: node.getStart(sourceFile), end: node.getEnd(), replacement });
+        return;
+      }
+    }
+
+    // Case 3: flagsmith.hasFeature('zombie') ? whenTrue : whenFalse -> whenFalse
+    if (
+      ts.isConditionalExpression(node) &&
+      isFlagCallForKey(node.condition, flagKey, sourceFile, constStrings, constObjects)
+    ) {
+      edits.push({
+        start: node.getStart(sourceFile),
+        end: node.getEnd(),
+        replacement: content.slice(node.whenFalse.getStart(sourceFile), node.whenFalse.getEnd()),
+      });
+      return;
+    }
+
+    // Case 4: {flagsmith.hasFeature('zombie') && <JSX />} or flagsmith.hasFeature('zombie') && expr
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+      isFlagCallForKey(node.left, flagKey, sourceFile, constStrings, constObjects)
+    ) {
+      if (node.parent && ts.isJsxExpression(node.parent)) {
+        edits.push({
+          start: node.parent.getStart(sourceFile),
+          end: node.parent.getEnd(),
+          replacement: '',
+        });
+      } else {
+        edits.push({
+          start: node.getStart(sourceFile),
+          end: node.getEnd(),
+          replacement: 'false',
+        });
+      }
+      return;
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+
+  if (edits.length === 0) return '';
+
+  // Apply non-overlapping edits from end to start
+  edits.sort((a, b) => b.start - a.start);
+  let updated = content;
+  let lastStart = Infinity;
+  for (const edit of edits) {
+    if (edit.end <= lastStart) {
+      updated = updated.slice(0, edit.start) + edit.replacement + updated.slice(edit.end);
+      lastStart = edit.start;
+    }
+  }
+
+  return buildUnifiedDiff(relPath, content, updated);
+}
+
+export function generateAstCleanupPatch(
+  flagKey: string,
+  occurrences: CodeFlagReference[],
+  rootDir: string
+): string | undefined {
+  const seenFiles = new Set<string>();
+  const diffs: string[] = [];
+
+  for (const occ of occurrences) {
+    if (!/\.(ts|tsx|js|jsx|mjs|cjs)$/i.test(occ.filePath) || seenFiles.has(occ.filePath)) {
+      continue;
+    }
+    seenFiles.add(occ.filePath);
+
+    const absPath = path.resolve(rootDir, occ.filePath);
+    if (!fs.existsSync(absPath)) continue;
+    try {
+      const content = fs.readFileSync(absPath, 'utf-8');
+      const diff = generateAstCleanupPatchForContent(occ.filePath, content, flagKey);
+      if (diff) diffs.push(diff);
+    } catch {
+      // Skip unreadable file
+    }
+  }
+
+  return diffs.length > 0 ? diffs.join('\n') : undefined;
+}
