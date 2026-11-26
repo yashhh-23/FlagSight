@@ -6,6 +6,9 @@ import { ShieldCheck, Settings, RefreshCw, Layers, AlertCircle, Eye } from 'luci
 interface TopBarProps {
   activeTab: 'drift' | 'lens';
   setActiveTab: (tab: 'drift' | 'lens') => void;
+  organisations?: Array<{ id: number; name: string }>;
+  selectedOrg?: number | null;
+  setSelectedOrg?: (id: number | null) => void;
   projects: Array<{ id: number; name: string }>;
   selectedProject: number | null;
   setSelectedProject: (id: number) => void;
@@ -21,6 +24,9 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
   setActiveTab,
+  organisations = [],
+  selectedOrg = null,
+  setSelectedOrg,
   projects,
   selectedProject,
   setSelectedProject,
@@ -53,10 +59,39 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Dynamic Project & Environment Selectors */}
         <div className="flex items-center flex-wrap gap-2.5">
+          {/* Dynamic Organisation Selector */}
+          {organisations.length > 0 && (
+            <div className="flex items-center space-x-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-300">
+              <label htmlFor="topbar-org-select" className="text-slate-400">Org:</label>
+              <select
+                id="topbar-org-select"
+                aria-label="Select organisation"
+                value={selectedOrg ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedOrg?.(val ? Number(val) : null);
+                }}
+                disabled={isLoading}
+                className="bg-transparent text-white font-medium focus:outline-none cursor-pointer disabled:opacity-50"
+              >
+                <option value="" className="bg-slate-900 text-white">
+                  All Orgs
+                </option>
+                {organisations.map((org) => (
+                  <option key={org.id} value={org.id} className="bg-slate-900 text-white">
+                    {org.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Dynamic Project Selector */}
           <div className="flex items-center space-x-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-300">
-            <span className="text-slate-400">Project:</span>
+            <label htmlFor="topbar-project-select" className="text-slate-400">Project:</label>
             <select
+              id="topbar-project-select"
+              aria-label="Select project"
               value={selectedProject || ''}
               onChange={(e) => setSelectedProject(Number(e.target.value))}
               disabled={isLoading || projects.length === 0}
@@ -76,8 +111,10 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           {/* Dynamic Environment Selector */}
           <div className="flex items-center space-x-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-300">
-            <span className="text-slate-400">Environment:</span>
+            <label htmlFor="topbar-env-select" className="text-slate-400">Environment:</label>
             <select
+              id="topbar-env-select"
+              aria-label="Select environment"
               value={selectedEnv || ''}
               onChange={(e) => setSelectedEnv(e.target.value)}
               disabled={isLoading || environments.length === 0}

@@ -958,3 +958,69 @@ test('classifyFlags guards invalid created_date against NaN daysActive', () => {
   assert.equal(res.stales[0].daysActive, 0);
 });
 
+test('TsAstScanner resolves as const objects, satisfies, Object.freeze, and TypeScript enums', () => {
+  const scanner = new TsAstScanner();
+  const code = `
+    enum FeatureFlags {
+      HEADER_BANNER = 'header_banner',
+      DARK_MODE = 'dark_mode',
+    }
+
+    const FLAGS = {
+      CHECKOUT: 'checkout_v2',
+      UPGRADE: 'upgrade_modal',
+    } as const;
+
+    const SATISFIED_FLAGS = {
+      PROFILE: 'profile_v3',
+    } satisfies Record<string, string>;
+
+    const FROZEN = Object.freeze({
+      BETA: 'beta_access',
+    });
+
+    flagsmith.hasFeature(FeatureFlags.HEADER_BANNER);
+    flagsmith.getValue(FLAGS.CHECKOUT);
+    flagsmith.hasFeature(SATISFIED_FLAGS.PROFILE);
+    flagsmith.hasFeature(FROZEN.BETA);
+  `;
+
+  const out = scanner.scan('enums.ts', 'enums.ts', code);
+  const keys = out.references.map((r) => r.flagKey);
+  assert.ok(keys.includes('header_banner'), 'should resolve enum member');
+  assert.ok(keys.includes('checkout_v2'), 'should resolve as const object property');
+  assert.ok(keys.includes('profile_v3'), 'should resolve satisfies expression property');
+  assert.ok(keys.includes('beta_access'), 'should resolve Object.freeze object property');
+});
+
+test('RegexScanner avoids false positives on non-Flagsmith form.getValue() calls', () => {
+  const scanner = new RegexScanner();
+  const code = `
+    const userEmail = form.getValue('email');
+    const fieldVal = myField.getValue('username');
+    const row = grid.getValue('row_id');
+    const valid = flagsmith.getValue('active_feature_flag');
+    const sdkVal = useFlagsmith().getValue('another_valid_flag');
+  `;
+
+  const out = scanner.scan('Form.vue', 'Form.vue', code);
+  const keys = out.references.map((r) => r.flagKey);
+  assert.deepEqual(keys, ['active_feature_flag', 'another_valid_flag']);
+});
+
+test('matchesGitignore handles brackets in paths and directory-only patterns', () => {
+  // Brackets in filename/path should not crash with SyntaxError
+  assert.doesNotThrow(() => {
+    matchesGitignore('app/[id]/page.tsx', ['node_modules']);
+  });
+  assert.equal(matchesGitignore('app/[id]/page.tsx', ['[id]']), true);
+
+  // Directory-only pattern 'docs/'
+  assert.equal(matchesGitignore('docs', ['docs/'], false), false);
+  assert.equal(matchesGitignore('docs', ['docs/'], true), true);
+  assert.equal(matchesGitignore('docs/README.md', ['docs/'], false), true);
+  assert.equal(matchesGitignore('docs/sub/file.ts', ['docs/'], false), true);
+  assert.equal(matchesGitignore('other/docs', ['docs/'], false), false);
+});
+
+

@@ -37,6 +37,14 @@ const environmentKey = getArg('environment-key', 'ENVIRONMENT_KEY', '');
 const targetPath = getArg('target-path', 'TARGET_PATH', '.');
 const targetBranch = getArg('branch', 'TARGET_BRANCH', '');
 const staleDaysThreshold = Number(getArg('stale-days', 'STALE_DAYS_THRESHOLD', '30'));
+const includeGlobs = (getArg('include-globs', 'INCLUDE_GLOBS', ''))
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const excludeGlobs = (getArg('exclude-globs', 'EXCLUDE_GLOBS', ''))
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
 const protectedTags = (getArg('protected-tags', 'PROTECTED_TAGS', 'permanent,protected'))
   .split(',')
   .map((s) => s.trim().toLowerCase())
@@ -145,7 +153,19 @@ async function main() {
     }
 
     try {
-      const files = scanDirectory(resolvedRoot);
+      let files = scanDirectory(resolvedRoot);
+      if (includeGlobs.length > 0) {
+        files = files.filter((f) => {
+          const rel = path.relative(resolvedRoot, f).replace(/\\/g, '/');
+          return includeGlobs.some((g) => matchesGitignore(rel, [g]));
+        });
+      }
+      if (excludeGlobs.length > 0) {
+        files = files.filter((f) => {
+          const rel = path.relative(resolvedRoot, f).replace(/\\/g, '/');
+          return !matchesGitignore(rel, excludeGlobs);
+        });
+      }
       const { codeFlags, dynamicRefs } = extractFlagsFromFiles(files, resolvedRoot);
       const { zombies, stales, unused, healthy } = classifyFlags({
         codeFlags,

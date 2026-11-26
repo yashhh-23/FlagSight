@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import { config } from './config';
 import { securityHeaders, scanRateLimiter } from './middleware/security';
 import healthRouter from './routes/health';
 import flagsmithRouter from './routes/flagsmith';
@@ -13,7 +14,31 @@ export function createApp(): express.Express {
   const app = express();
 
   app.use(securityHeaders);
-  app.use(cors());
+
+  const allowedOrigins = new Set(
+    [
+      config.publicWebOrigin,
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+      ...(process.env.CORS_ALLOWED_ORIGINS || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ].map((o) => o.replace(/\/$/, ''))
+  );
+
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin || allowedOrigins.has(origin.replace(/\/$/, ''))) {
+          callback(null, true);
+        } else {
+          callback(null, false);
+        }
+      },
+      credentials: true,
+    })
+  );
   app.use(
     express.json({
       limit: '10mb',

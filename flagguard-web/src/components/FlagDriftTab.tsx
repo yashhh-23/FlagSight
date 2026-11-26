@@ -13,7 +13,8 @@ import {
   Archive,
   Check,
   Search,
-  Sparkles
+  Sparkles,
+  Sliders
 } from 'lucide-react';
 import { CodeFlagReference, DriftScanData, ScanHistoryEntry } from '@/types/flagsight';
 
@@ -22,7 +23,7 @@ export type { CodeFlagReference, DriftScanData };
 interface FlagDriftTabProps {
   data: DriftScanData | null;
   isLoading: boolean;
-  onRunScan: () => void;
+  onRunScan: (options?: { branch?: string; includeGlobs?: string[]; excludeGlobs?: string[] }) => void;
   targetPath: string;
   setTargetPath: (path: string) => void;
   staleDaysThreshold?: number;
@@ -58,6 +59,27 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
   const [actionBusyKey, setActionBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showAllMatrix, setShowAllMatrix] = useState<boolean>(false);
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
+  const [branch, setBranch] = useState<string>('');
+  const [includeGlobsInput, setIncludeGlobsInput] = useState<string>('');
+  const [excludeGlobsInput, setExcludeGlobsInput] = useState<string>('');
+
+  const handleTriggerScan = () => {
+    const includeGlobs = includeGlobsInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const excludeGlobs = excludeGlobsInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    onRunScan({
+      branch: branch.trim() || undefined,
+      includeGlobs: includeGlobs.length > 0 ? includeGlobs : undefined,
+      excludeGlobs: excludeGlobs.length > 0 ? excludeGlobs : undefined,
+    });
+  };
 
   useEffect(() => {
     return () => {
@@ -286,49 +308,98 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
       </div>
 
       {/* Control Banner: Trigger Audit and Target Path */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center space-x-2">
-            <h3 className="font-bold text-white text-sm">Static Codebase Drift Audit</h3>
-            <span className="text-[10px] bg-slate-800 text-slate-300 px-2 py-0.5 rounded border border-slate-700">
-              fast-glob + Static Pattern Scanner
-            </span>
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center space-x-2">
+              <h3 className="font-bold text-white text-sm">Static Codebase Drift Audit</h3>
+              <span className="text-[10px] bg-slate-800 text-slate-300 px-2 py-0.5 rounded border border-slate-700">
+                fast-glob + Static Pattern Scanner
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">
+              Parses SDK methods (<code className="text-emerald-400">hasFeature</code>, <code className="text-emerald-400">getValue</code>, <code className="text-emerald-400">useFlags</code>, <code className="text-emerald-400">useFlagsmithOverride</code>) and compares with live Flagsmith definitions.
+            </p>
           </div>
-          <p className="text-xs text-slate-400">
-            Parses SDK methods (<code className="text-emerald-400">hasFeature</code>, <code className="text-emerald-400">getValue</code>, <code className="text-emerald-400">useFlags</code>, <code className="text-emerald-400">useFlagsmithOverride</code>) and compares with live Flagsmith definitions.
-          </p>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
+            {/* Target Scan Directory Input */}
+            <div className="relative">
+              <input
+                type="text"
+                value={targetPath}
+                onChange={(e) => setTargetPath(e.target.value)}
+                placeholder="Local path or GitHub URL (e.g. .)"
+                title="Enter a local repository path or remote GitHub URL (https://github.com/org/repo)"
+                className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono w-full sm:w-64"
+              />
+            </div>
+
+            <button
+              onClick={handleTriggerScan}
+              disabled={isLoading}
+              className="flex items-center justify-center space-x-2 bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-2.5 rounded-lg text-xs font-semibold shadow-lg shadow-emerald-600/30 transition-all disabled:opacity-50 shrink-0"
+            >
+              {isLoading ? (
+                <>
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                  <span>Scanning Codebase...</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-4 w-4 fill-current" />
+                  <span>Run Code Drift Audit</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
-          {/* Target Scan Directory Input */}
-          <div className="relative">
-            <input
-              type="text"
-              value={targetPath}
-              onChange={(e) => setTargetPath(e.target.value)}
-              placeholder="Local path or GitHub URL (e.g. .)"
-              title="Enter a local repository path or remote GitHub URL (https://github.com/org/repo)"
-              className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono w-full sm:w-64"
-            />
-          </div>
-
+        {/* Collapsible Advanced Scan Options (Branch & Globs) */}
+        <div className="pt-2 border-t border-slate-800/80">
           <button
-            onClick={onRunScan}
-            disabled={isLoading}
-            className="flex items-center justify-center space-x-2 bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-2.5 rounded-lg text-xs font-semibold shadow-lg shadow-emerald-600/30 transition-all disabled:opacity-50 shrink-0"
+            type="button"
+            onClick={() => setShowAdvanced((prev) => !prev)}
+            className="text-slate-400 hover:text-white flex items-center space-x-1.5 text-xs font-medium transition-colors"
           >
-            {isLoading ? (
-              <>
-                <RefreshCw className="h-4 w-4 animate-spin" />
-                <span>Scanning Codebase...</span>
-              </>
-            ) : (
-              <>
-                <Play className="h-4 w-4 fill-current" />
-                <span>Run Code Drift Audit</span>
-              </>
-            )}
+            <Sliders className="h-3.5 w-3.5 text-emerald-400" />
+            <span>{showAdvanced ? 'Hide Advanced Scan Options' : 'Advanced Scan Options (Branch & Globs)'}</span>
           </button>
+
+          {showAdvanced && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Git Branch (Optional)</label>
+                <input
+                  type="text"
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  placeholder="e.g. main, feat/v2"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-white font-mono placeholder-slate-600 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Include Globs (comma-separated)</label>
+                <input
+                  type="text"
+                  value={includeGlobsInput}
+                  onChange={(e) => setIncludeGlobsInput(e.target.value)}
+                  placeholder="e.g. src/**/*.{ts,tsx}, app/**/*.ts"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-white font-mono placeholder-slate-600 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Exclude Globs (comma-separated)</label>
+                <input
+                  type="text"
+                  value={excludeGlobsInput}
+                  onChange={(e) => setExcludeGlobsInput(e.target.value)}
+                  placeholder="e.g. **/*.test.*, dist/**"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-white font-mono placeholder-slate-600 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

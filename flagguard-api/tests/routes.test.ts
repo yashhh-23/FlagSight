@@ -320,3 +320,30 @@ test('POST /api/lens/scan forwards x-flagsmith-api-url into identitySimulation.a
   assert.equal(res.status, 200);
   assert.equal(capturedInput?.identitySimulation?.apiUrl, 'https://custom.flagsmith.dev/api/v1');
 });
+
+test('GET /api/flagsmith/organisations returns organisations array from FlagsmithClientService', async (t) => {
+  t.mock.method(FlagsmithClientService.prototype, 'getOrganisations', async () => [
+    { id: 1, name: 'Org 1' },
+    { id: 2, name: 'Org 2' },
+  ]);
+
+  const res = await invokeApp('GET', '/api/flagsmith/organisations');
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.json(), [
+    { id: 1, name: 'Org 1' },
+    { id: 2, name: 'Org 2' },
+  ]);
+});
+
+test('CORS allowlist allows localhost origins and blocks disallowed external origins', async () => {
+  const allowedRes = await invokeApp('GET', '/api/health', undefined, {
+    origin: 'http://localhost:3000',
+  });
+  assert.equal(allowedRes.headers['access-control-allow-origin'], 'http://localhost:3000');
+
+  const disallowedRes = await invokeApp('GET', '/api/health', undefined, {
+    origin: 'http://malicious-site.example',
+  });
+  assert.equal(disallowedRes.headers['access-control-allow-origin'], undefined);
+});
+

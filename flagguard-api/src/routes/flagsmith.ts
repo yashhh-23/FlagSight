@@ -20,6 +20,17 @@ router.get('/verify', async (req: Request, res: Response, next: NextFunction) =>
   }
 });
 
+// GET /api/flagsmith/organisations
+router.get('/organisations', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const client = getClient(req);
+    const orgs = await client.getOrganisations();
+    res.json(orgs);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/flagsmith/projects
 router.get('/projects', async (req: Request, res: Response, next: NextFunction) => {
   try {

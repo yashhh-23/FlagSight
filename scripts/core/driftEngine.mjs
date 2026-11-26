@@ -195,7 +195,7 @@ export function scanDirectory(dir, fileList = [], rootDir = dir, gitignorePatter
     const fullPath = path.join(dir, entry.name);
     const relPath = path.relative(rootDir, fullPath);
 
-    if (matchesGitignore(relPath, gitignorePatterns)) {
+    if (matchesGitignore(relPath, gitignorePatterns, entry.isDirectory())) {
       continue;
     }
 
@@ -227,7 +227,7 @@ export function extractFlagsFromFiles(files, rootDir) {
 
   const literalPatterns = [
     { regex: /(?:flagsmith\.)?hasFeature\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'hasFeature' },
-    { regex: /(?<!\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*)\.)?getValue\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'getValue', checkReceiver: true },
+    { regex: /(?<!\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\(\))?)\.)?getValue\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'getValue', checkReceiver: true },
     { regex: /(?:flagsmith\.)?getFeatureState\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'getFeatureState' },
     { regex: /(?:flagsmith\.)?isFeatureEnabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'isFeatureEnabled' },
     { regex: /(?:flagsmith\.)?is_feature_enabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'is_feature_enabled' },
@@ -236,7 +236,7 @@ export function extractFlagsFromFiles(files, rootDir) {
   ];
 
   const arrayPattern = /useFlags\(\s*\[([^\]]+)\]\s*\)/g;
-  const dynamicPattern = /(?<!(?:function\s+|def\s+|class\s+|\.))(?:([a-zA-Z_$][a-zA-Z0-9_$]*)\.)?(hasFeature|getValue|getFeatureState|isFeatureEnabled|is_feature_enabled|get_feature_value|useFlagsmithOverride)\(\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)\s*[,)]/g;
+  const dynamicPattern = /(?<!(?:function\s+|def\s+|class\s+|\.))(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\(\))?)\.)?(hasFeature|getValue|getFeatureState|isFeatureEnabled|is_feature_enabled|get_feature_value|useFlagsmithOverride)\(\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)\s*[,)]/g;
   const templateInterpolatedPattern = /(?<!\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*)\.)?(hasFeature|getValue|getFeatureState|isFeatureEnabled|is_feature_enabled|get_feature_value|useFlagsmithOverride)\(\s*(`[^`]*\$\{[^}]+\}[^`]*`)/g;
 
   const codeFlags = new Map();

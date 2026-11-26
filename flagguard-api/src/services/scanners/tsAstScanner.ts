@@ -55,13 +55,11 @@ export class TsAstScanner implements LanguageScanner {
     };
 
     // Detect Flagsmith/override imports so generic methods like form.getValue() don't cause false positives
-    let hasFlagsmithImport = false;
     const flagsmithIdentifiers = new Set<string>(['flagsmith', 'flagsmithclient', 'flags', 'fg']);
     for (const stmt of sourceFile.statements) {
       if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
         const mod = stmt.moduleSpecifier.text.toLowerCase();
         if (mod.includes('flagsmith') || mod.includes('useflagsmithoverride')) {
-          hasFlagsmithImport = true;
           if (stmt.importClause?.name) {
             flagsmithIdentifiers.add(stmt.importClause.name.text.toLowerCase());
           }
@@ -108,6 +106,33 @@ export class TsAstScanner implements LanguageScanner {
       return undefined;
     };
 
+    const unwrapExpression = (expr: ts.Expression): ts.Expression => {
+      let cur: ts.Expression = expr;
+      while (true) {
+        if (ts.isParenthesizedExpression(cur)) {
+          cur = cur.expression;
+        } else if (ts.isAsExpression(cur)) {
+          cur = cur.expression;
+        } else if (ts.isTypeAssertionExpression(cur)) {
+          cur = cur.expression;
+        } else if ((ts as any).isSatisfiesExpression && (ts as any).isSatisfiesExpression(cur)) {
+          cur = (cur as any).expression;
+        } else if (
+          ts.isCallExpression(cur) &&
+          ts.isPropertyAccessExpression(cur.expression) &&
+          ts.isIdentifier(cur.expression.expression) &&
+          cur.expression.expression.text === 'Object' &&
+          cur.expression.name.text === 'freeze' &&
+          cur.arguments.length > 0
+        ) {
+          cur = cur.arguments[0];
+        } else {
+          break;
+        }
+      }
+      return cur;
+    };
+
     const recordConstInCurrentScope = (node: ts.VariableDeclaration) => {
       const parentList = node.parent;
       if (!ts.isVariableDeclarationList(parentList) || (parentList.flags & ts.NodeFlags.Const) === 0) {
@@ -115,30 +140,54 @@ export class TsAstScanner implements LanguageScanner {
       }
       if (!ts.isIdentifier(node.name) || !node.initializer) return;
       const frame = scopeStack[scopeStack.length - 1];
+      const unwrappedInit = unwrapExpression(node.initializer);
 
-      if (ts.isStringLiteral(node.initializer) || ts.isNoSubstitutionTemplateLiteral(node.initializer)) {
-        const val = node.initializer.text;
+      if (ts.isStringLiteral(unwrappedInit) || ts.isNoSubstitutionTemplateLiteral(unwrappedInit)) {
+        const val = unwrappedInit.text;
         if (VALID_FLAG_KEY.test(val)) {
           frame.strings.set(node.name.text, val);
         }
-      } else if (ts.isObjectLiteralExpression(node.initializer)) {
+      } else if (ts.isObjectLiteralExpression(unwrappedInit)) {
         const props = new Map<string, string>();
-        for (const prop of node.initializer.properties) {
+        for (const prop of unwrappedInit.properties) {
           if (
             ts.isPropertyAssignment(prop) &&
-            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
-            (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer))
+            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
           ) {
             const propKey = prop.name.text;
-            const propVal = prop.initializer.text;
-            if (VALID_FLAG_KEY.test(propVal)) {
-              props.set(propKey, propVal);
+            const propInit = unwrapExpression(prop.initializer);
+            if (ts.isStringLiteral(propInit) || ts.isNoSubstitutionTemplateLiteral(propInit)) {
+              const propVal = propInit.text;
+              if (VALID_FLAG_KEY.test(propVal)) {
+                props.set(propKey, propVal);
+              }
             }
           }
         }
         if (props.size > 0) {
           frame.objects.set(node.name.text, props);
         }
+      }
+    };
+
+    const recordEnumInCurrentScope = (node: ts.EnumDeclaration) => {
+      if (!ts.isIdentifier(node.name)) return;
+      const enumName = node.name.text;
+      const props = new Map<string, string>();
+      for (const member of node.members) {
+        if ((ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) && member.initializer) {
+          const init = unwrapExpression(member.initializer);
+          if (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init)) {
+            const val = init.text;
+            if (VALID_FLAG_KEY.test(val)) {
+              props.set(member.name.text, val);
+            }
+          }
+        }
+      }
+      if (props.size > 0) {
+        const frame = scopeStack[scopeStack.length - 1];
+        frame.objects.set(enumName, props);
       }
     };
 
@@ -213,6 +262,10 @@ export class TsAstScanner implements LanguageScanner {
         if (ts.isIdentifier(node.name)) {
           scopeStack[scopeStack.length - 1].varRefs.set(node.name.text, null);
         }
+      }
+
+      if (ts.isEnumDeclaration(node)) {
+        recordEnumInCurrentScope(node);
       }
 
       // Detect destructured/assigned variable consumption: const raw = flagsmith.getValue('k'); JSON.parse(raw)

@@ -337,8 +337,9 @@ export function calculateHealthScore(
 /**
  * Check if a relative path matches gitignore patterns
  */
-export function matchesGitignore(relPath: string, patterns: string[]): boolean {
+export function matchesGitignore(relPath: string, patterns: string[], isDirectory?: boolean): boolean {
   const normalized = relPath.replace(/\\/g, '/').replace(/^\//, '');
+  if (!normalized) return false;
 
   let isIgnored = false;
 
@@ -354,6 +355,9 @@ export function matchesGitignore(relPath: string, patterns: string[]): boolean {
     const isDirOnly = pattern.endsWith('/');
     if (isDirOnly) {
       pattern = pattern.slice(0, -1);
+      if (isDirectory === false && !normalized.includes('/')) {
+        continue;
+      }
     }
 
     const rooted = pattern.startsWith('/');
@@ -363,7 +367,7 @@ export function matchesGitignore(relPath: string, patterns: string[]): boolean {
 
     const reStr = pattern
       .replace(/\\ $/g, ' ')
-      .replace(/[.+^${}()|\\]/g, '\\$&')
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
       .replace(/\*\*\//g, '\0GLOBSTAR_SLASH\0')
       .replace(/\/\*\*/g, '\0SLASH_GLOBSTAR\0')
       .replace(/\*/g, '[^/]*')
@@ -372,14 +376,26 @@ export function matchesGitignore(relPath: string, patterns: string[]): boolean {
       .replace(/\0SLASH_GLOBSTAR\0/g, '(?:/.*)?');
 
     let regex: RegExp;
-    if (rooted || pattern.includes('/')) {
-      regex = new RegExp(`^${reStr}(?:/.*)?$`, 'i');
-    } else {
-      regex = new RegExp(`(?:^|/)${reStr}(?:/.*)?$`, 'i');
-    }
+    try {
+      if (rooted || pattern.includes('/')) {
+        if (isDirOnly && isDirectory === false) {
+          regex = new RegExp(`^${reStr}/.+`);
+        } else {
+          regex = new RegExp(`^${reStr}(?:/.*)?$`);
+        }
+      } else {
+        if (isDirOnly && isDirectory === false) {
+          regex = new RegExp(`(?:^|/)${reStr}/.+`);
+        } else {
+          regex = new RegExp(`(?:^|/)${reStr}(?:/.*)?$`);
+        }
+      }
 
-    if (regex.test(normalized)) {
-      isIgnored = !isNegation;
+      if (regex.test(normalized)) {
+        isIgnored = !isNegation;
+      }
+    } catch {
+      // Ignore pattern syntax errors safely
     }
   }
 

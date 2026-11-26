@@ -37,6 +37,18 @@ inputs:
     description: 'Whether to fail the CI step if zombie flags are detected'
     required: false
     default: 'false'
+  branch:
+    description: 'Git branch to scan (when cloning remote repository)'
+    required: false
+    default: ''
+  include-globs:
+    description: 'Comma-separated glob patterns to include in the scan'
+    required: false
+    default: ''
+  exclude-globs:
+    description: 'Comma-separated glob patterns to exclude from the scan'
+    required: false
+    default: ''
   github-token:
     description: 'GitHub token (secrets.GITHUB_TOKEN) for posting/updating PR comments'
     required: false
@@ -79,6 +91,9 @@ runs:
         PROJECT_ID: ${{ inputs.project-id }}
         ENVIRONMENT_KEY: ${{ inputs.environment-key }}
         TARGET_PATH: ${{ inputs.target-path }}
+        TARGET_BRANCH: ${{ inputs.branch }}
+        INCLUDE_GLOBS: ${{ inputs.include-globs }}
+        EXCLUDE_GLOBS: ${{ inputs.exclude-globs }}
         STALE_DAYS_THRESHOLD: ${{ inputs.stale-days-threshold }}
         PROTECTED_TAGS: ${{ inputs.protected-tags }}
         FAIL_ON_ZOMBIE: ${{ inputs.fail-on-zombie }}

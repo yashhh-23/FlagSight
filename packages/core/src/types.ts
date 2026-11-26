@@ -70,6 +70,7 @@ export interface VariantAuditReport {
   uncaughtExceptions: string[];
   iframeBlocked: boolean;
   screenshotBase64: string | null;
+  bundleTooLargeForUrl?: boolean;
   error?: string;
 }
 

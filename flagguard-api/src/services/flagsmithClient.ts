@@ -237,6 +237,12 @@ export class FlagsmithClientService {
     }
   }
 
+  // Get all organisations available to the authenticated token
+  async getOrganisations(): Promise<any[]> {
+    const res = await this.verifyConnection();
+    return res.organisations || [];
+  }
+
   // Get all projects for an organisation with automatic pagination
   async getProjects(organisationId?: string | number): Promise<any[]> {
     try {

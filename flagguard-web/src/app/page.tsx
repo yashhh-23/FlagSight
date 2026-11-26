@@ -42,6 +42,8 @@ export default function DashboardPage() {
   const [isHydrated, setIsHydrated] = useState<boolean>(false);
 
   // Flagsmith metadata state
+  const [organisations, setOrganisations] = useState<Array<{ id: number; name: string }>>([]);
+  const [selectedOrg, setSelectedOrg] = useState<number | null>(null);
   const [projects, setProjects] = useState<Array<{ id: number; name: string }>>([]);
   const [selectedProject, setSelectedProject] = useState<number | null>(null);
   const [environments, setEnvironments] = useState<Array<{ id: number; name: string; api_key: string }>>([]);
@@ -116,13 +118,19 @@ export default function DashboardPage() {
     setIsHydrated(true);
   }, []);
 
-  // Fetch projects from backend (accepts optional overrides during settings save)
+  // Fetch projects and organisations from backend (accepts optional overrides during settings save)
   const fetchProjectsAndMetadata = useCallback(
-    async (override?: { backendUrl?: string; apiUrl?: string; adminToken?: string }) => {
+    async (override?: {
+      backendUrl?: string;
+      apiUrl?: string;
+      adminToken?: string;
+      organisationId?: number | null;
+    }) => {
       setIsLoadingMetadata(true);
       const bUrl = override?.backendUrl ?? backendUrl;
       const aUrl = (override?.apiUrl ?? apiUrl).trim();
       const aToken = (override?.adminToken ?? adminToken).trim();
+      const targetOrg = override && 'organisationId' in override ? override.organisationId : selectedOrg;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (aUrl && aUrl !== DEFAULT_FLAGSMITH_URL) {
         headers['x-flagsmith-api-url'] = aUrl;
@@ -132,15 +140,34 @@ export default function DashboardPage() {
       }
 
       try {
-        const res = await axios.get(`${bUrl}/api/flagsmith/projects`, {
-          headers,
-          timeout: 8000,
-        });
-        const projs = res.data || [];
-        setProjects(projs);
-        setIsConnected(true);
+        const [orgsRes, projsRes] = await Promise.allSettled([
+          axios.get(`${bUrl}/api/flagsmith/organisations`, {
+            headers,
+            timeout: 8000,
+          }),
+          axios.get(`${bUrl}/api/flagsmith/projects`, {
+            headers,
+            params: targetOrg ? { organisationId: targetOrg } : undefined,
+            timeout: 8000,
+          }),
+        ]);
 
-        setSelectedProject((prev) => (prev ? prev : projs[0]?.id ?? null));
+        if (orgsRes.status === 'fulfilled' && Array.isArray(orgsRes.value.data)) {
+          setOrganisations(orgsRes.value.data);
+        }
+
+        if (projsRes.status === 'fulfilled') {
+          const projs = projsRes.value.data || [];
+          setProjects(projs);
+          setIsConnected(true);
+
+          setSelectedProject((prev) => {
+            if (prev && projs.some((p: any) => p.id === prev)) return prev;
+            return projs[0]?.id ?? null;
+          });
+        } else {
+          throw projsRes.reason;
+        }
       } catch (err) {
         console.warn('[Dashboard] Could not fetch projects:', err);
         setIsConnected(false);
@@ -148,7 +175,7 @@ export default function DashboardPage() {
         setIsLoadingMetadata(false);
       }
     },
-    [backendUrl, apiUrl, adminToken]
+    [backendUrl, apiUrl, adminToken, selectedOrg]
   );
 
   // Save settings handler
@@ -243,6 +270,25 @@ export default function DashboardPage() {
   }, []);
 
   // Project and environment selection handlers with stale state clearing
+  const handleSelectOrg = (orgId: number | null) => {
+    cancelActiveStreamsAndPolls();
+    setSelectedOrg(orgId);
+    setSelectedProject(null);
+    setSelectedEnv(null);
+    setSelectedFeature('');
+    setEnvironments([]);
+    setFeatures([]);
+    setDriftData(null);
+    setDriftError(null);
+    setLensResults(null);
+    setLensError(null);
+    setHistoryEntries([]);
+    setIsDriftLoading(false);
+    setIsLensAuditing(false);
+    autoScanAttemptedKeyRef.current = null;
+    fetchProjectsAndMetadata({ organisationId: orgId });
+  };
+
   const handleSelectProject = (id: number) => {
     cancelActiveStreamsAndPolls();
     setSelectedProject(id);
@@ -280,7 +326,14 @@ export default function DashboardPage() {
 
   // When project changes, fetch environments and features
   useEffect(() => {
-    if (!selectedProject) return;
+    if (!selectedProject) {
+      setEnvironments([]);
+      setSelectedEnv(null);
+      setFeatures([]);
+      setSegments([]);
+      setSelectedFeature('');
+      return;
+    }
 
     const fetchProjectDetails = async () => {
       try {
@@ -349,28 +402,32 @@ export default function DashboardPage() {
   }, [backendUrl]);
 
   // Run FlagDrift Codebase Audit via async job queue + SSE (with polling fallback)
-  const handleRunDriftScan = useCallback(async () => {
-    if (!selectedProject) return;
-    driftEventSourceRef.current?.close();
-    driftEventSourceRef.current = null;
-    driftAbortControllerRef.current?.abort();
-    const controller = new AbortController();
-    driftAbortControllerRef.current = controller;
+  const handleRunDriftScan = useCallback(
+    async (options?: { branch?: string; includeGlobs?: string[]; excludeGlobs?: string[] }) => {
+      if (!selectedProject) return;
+      driftEventSourceRef.current?.close();
+      driftEventSourceRef.current = null;
+      driftAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      driftAbortControllerRef.current = controller;
 
-    setIsDriftLoading(true);
-    setDriftError(null);
+      setIsDriftLoading(true);
+      setDriftError(null);
 
-    try {
-      const enqueueRes = await axios.post(
-        `${backendUrl}/api/jobs/drift`,
-        {
-          projectId: selectedProject,
-          environmentKey: selectedEnv,
-          repoPathOrUrl: driftTargetPath,
-          staleDaysThreshold,
-        },
-        { headers: getHeaders(), timeout: 15000, signal: controller.signal }
-      );
+      try {
+        const enqueueRes = await axios.post(
+          `${backendUrl}/api/jobs/drift`,
+          {
+            projectId: selectedProject,
+            environmentKey: selectedEnv,
+            repoPathOrUrl: driftTargetPath,
+            staleDaysThreshold,
+            branch: options?.branch,
+            includeGlobs: options?.includeGlobs,
+            excludeGlobs: options?.excludeGlobs,
+          },
+          { headers: getHeaders(), timeout: 15000, signal: controller.signal }
+        );
       if (controller.signal.aborted) return;
       const { jobId } = enqueueRes.data;
 
@@ -700,6 +757,9 @@ export default function DashboardPage() {
       <TopBar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
+        organisations={organisations}
+        selectedOrg={selectedOrg}
+        setSelectedOrg={handleSelectOrg}
         projects={projects}
         selectedProject={selectedProject}
         setSelectedProject={handleSelectProject}
@@ -709,7 +769,7 @@ export default function DashboardPage() {
         onOpenSettings={() => setIsSettingsOpen(true)}
         isConnected={isConnected}
         isLoading={isLoadingMetadata}
-        onRefresh={fetchProjectsAndMetadata}
+        onRefresh={() => fetchProjectsAndMetadata()}
       />
 
       {/* Main View Area */}

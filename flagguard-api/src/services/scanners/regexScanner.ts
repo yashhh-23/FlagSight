@@ -55,9 +55,15 @@ export class RegexScanner implements LanguageScanner {
       });
     }
 
+    const isAllowedGetValueReceiver = (receiver?: string) => {
+      if (!receiver) return true;
+      const r = receiver.toLowerCase();
+      return r === 'flagsmith' || r === 'flagsmithclient' || r === 'flags' || r === 'fg' || r.includes('flagsmith');
+    };
+
     const literalPatterns = [
       { regex: /(?:flagsmith\.)?hasFeature\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'hasFeature' },
-      { regex: /(?:flagsmith\.)?getValue\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'getValue' },
+      { regex: /(?<!\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\(\))?)\.)?getValue\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'getValue', checkReceiver: true },
       { regex: /(?:flagsmith\.)?getFeatureState\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'getFeatureState' },
       { regex: /(?:flagsmith\.)?isFeatureEnabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'isFeatureEnabled' },
       { regex: /(?:flagsmith\.)?is_feature_enabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'is_feature_enabled' },
@@ -65,18 +71,33 @@ export class RegexScanner implements LanguageScanner {
       { regex: /useFlagsmithOverride\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'useFlagsmithOverride' },
     ];
 
-    for (const { regex, type } of literalPatterns) {
+    for (const { regex, type, checkReceiver } of literalPatterns as any[]) {
       regex.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = regex.exec(cleanedContent)) !== null) {
-        const { lineNumber, lineContent } = getLineInfo(match.index);
-        references.push({
-          flagKey: match[1],
-          filePath: relativePath,
-          lineNumber,
-          lineContent,
-          patternType: type,
-        });
+        if (checkReceiver) {
+          const receiver = match[1];
+          const flagKey = match[2];
+          if (!isAllowedGetValueReceiver(receiver)) continue;
+          const { lineNumber, lineContent } = getLineInfo(match.index);
+          references.push({
+            flagKey,
+            filePath: relativePath,
+            lineNumber,
+            lineContent,
+            patternType: type,
+          });
+        } else {
+          const flagKey = match[1];
+          const { lineNumber, lineContent } = getLineInfo(match.index);
+          references.push({
+            flagKey,
+            filePath: relativePath,
+            lineNumber,
+            lineContent,
+            patternType: type,
+          });
+        }
       }
     }
 
@@ -99,10 +120,15 @@ export class RegexScanner implements LanguageScanner {
       }
     }
 
-    const dynamicPattern = /(?<!(?:function\s+|def\s+|class\s+))(?:flagsmith\.)?(?:hasFeature|getValue|getFeatureState|isFeatureEnabled|is_feature_enabled|get_feature_value|useFlagsmithOverride)\(\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)\s*[,)]/g;
+    const dynamicPattern = /(?<!(?:function\s+|def\s+|class\s+|\.))(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\(\))?)\.)?(hasFeature|getValue|getFeatureState|isFeatureEnabled|is_feature_enabled|get_feature_value|useFlagsmithOverride)\(\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)\s*[,)]/g;
     let dynMatch: RegExpExecArray | null;
     while ((dynMatch = dynamicPattern.exec(cleanedContent)) !== null) {
-      const expression = dynMatch[1];
+      const receiver = dynMatch[1];
+      const method = dynMatch[2];
+      const expression = dynMatch[3];
+      if (method === 'getValue' && receiver && !isAllowedGetValueReceiver(receiver)) {
+        continue;
+      }
       if (!['true', 'false', 'null', 'undefined'].includes(expression)) {
         const { lineNumber, lineContent } = getLineInfo(dynMatch.index);
         dynamicReferences.push({

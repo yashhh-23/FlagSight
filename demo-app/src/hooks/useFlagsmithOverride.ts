@@ -64,22 +64,22 @@ export function useFlagsmithOverride(flagKey: string, defaultValue?: any) {
       }
     }
 
-    // 2. Check for Single-Flag VariantLens Query Parameter Override (?__fg_flag=<key>&__fg_val=<val>)
+    // 3. Check for Single-Flag VariantLens Query Parameter Override (?__fg_flag=<key>&__fg_val=<val>)
     const overrideKey = searchParams.get('__fg_flag');
     const overrideVal = searchParams.get('__fg_val');
 
     if (overrideKey === flagKey && overrideVal !== null) {
       setFlagState({
-        enabled: overrideVal !== 'false' && overrideVal !== '0',
+        enabled: overrideVal !== 'false',
         value: overrideVal,
       });
       return;
     }
 
-    // 3. Evaluate from Flagsmith SDK
+    // 4. Evaluate from Flagsmith SDK
     evaluateFlagsmith();
 
-    // 4. Subscribe to Flagsmith SDK async updates
+    // 5. Subscribe to Flagsmith SDK async updates
     if (typeof window !== 'undefined') {
       window.addEventListener('flagsmith:updated', evaluateFlagsmith);
       return () => {

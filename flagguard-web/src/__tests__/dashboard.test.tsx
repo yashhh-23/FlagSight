@@ -450,6 +450,45 @@ describe('VariantLensTab', () => {
     expect(screen.getByText('bad_contrast')).toBeInTheDocument();
   });
 
+  it('renders 4KB bundle URL overflow warning when bundleTooLargeForUrl is true', () => {
+    const oversizedResult: VariantLensScanResult = {
+      featureKey: 'checkout_theme',
+      targetUrl: 'http://localhost:3001',
+      timestamp: '2026-11-25T10:05:00.000Z',
+      reports: [
+        {
+          variant: 'simulated_traits',
+          url: 'http://localhost:3001',
+          passed: true,
+          score: 95,
+          violationsGrouped: { critical: [], serious: [], moderate: [], minor: [] },
+          totalViolations: 0,
+          consoleErrors: [],
+          uncaughtExceptions: [],
+          iframeBlocked: false,
+          bundleTooLargeForUrl: true,
+          screenshotBase64: 'data:image/png;base64,iVBORw0KGgo=',
+        },
+      ],
+    };
+
+    render(
+      <VariantLensTab
+        targetAppUrl="http://localhost:3001"
+        setTargetAppUrl={vi.fn()}
+        features={[{ id: 1, name: 'checkout_theme', type: 'STANDARD' }]}
+        selectedFeature="checkout_theme"
+        setSelectedFeature={vi.fn()}
+        onRunAudit={vi.fn()}
+        isAuditing={false}
+        auditResults={oversizedResult}
+        selectedEnv="env-key-1"
+      />
+    );
+
+    expect(screen.getByText(/Simulation bundle exceeds 4KB URL cap/i)).toBeInTheDocument();
+  });
+
   it('does not falsely trigger simulation mode when a feature variant is named baseline', () => {
     const baselineVariantResults: VariantLensScanResult = {
       featureKey: 'checkout_theme',
@@ -704,6 +743,57 @@ describe('DashboardPage SSE & Polling Cancellation', () => {
       expect(screen.getByText(/Job non-existent-job not found on server \(404\)/i)).toBeInTheDocument();
     });
     expect(pollCount).toBe(1);
+  });
+
+  it('loads organisations into dropdown and filters projects when an organisation is selected', async () => {
+    let requestedParams: any = null;
+
+    mockedAxios.get.mockImplementation(async (url: string, cfg?: any) => {
+      if (url.endsWith('/api/flagsmith/organisations')) {
+        return {
+          data: [
+            { id: 10, name: 'Acme Corp' },
+            { id: 20, name: 'Beta Inc' },
+          ],
+        };
+      }
+      if (url.endsWith('/api/flagsmith/projects')) {
+        requestedParams = cfg?.params;
+        return {
+          data: [{ id: 1, name: 'Project Alpha' }],
+        };
+      }
+      if (url.includes('/environments')) {
+        return { data: [{ id: 101, name: 'Development', api_key: 'env-key-1' }] };
+      }
+      if (url.includes('/features')) {
+        return { data: [] };
+      }
+      if (url.includes('/api/history')) {
+        return { data: { entries: [] } };
+      }
+      return { data: {} };
+    });
+
+    render(<DashboardPage />);
+
+    // Wait for organisation dropdown to appear
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Org:/i)).toBeInTheDocument();
+    });
+
+    const orgSelect = screen.getByLabelText(/Org:/i);
+    expect(screen.getByText('Acme Corp')).toBeInTheDocument();
+    expect(screen.getByText('Beta Inc')).toBeInTheDocument();
+
+    // Select Acme Corp (id: 10)
+    await act(async () => {
+      fireEvent.change(orgSelect, { target: { value: '10' } });
+    });
+
+    await waitFor(() => {
+      expect(requestedParams).toEqual({ organisationId: 10 });
+    });
   });
 });
 

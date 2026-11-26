@@ -108,6 +108,9 @@ services:
       - PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
       - FLAGSMITH_ADMIN_TOKEN=${FLAGSMITH_ADMIN_TOKEN}
       - DEMO_APP_URL=${DEMO_APP_INTERNAL_URL:-http://demo-app:3001}
+      - DEMO_APP_PUBLIC_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:3001}
+      - PUBLIC_WEB_ORIGIN=${PUBLIC_WEB_ORIGIN:-http://localhost:3000}
+      - FLAGSMITH_WEBHOOK_SECRET=${FLAGSMITH_WEBHOOK_SECRET:-}
       - HISTORY_STORE_PATH=/app/data/history.json
     volumes:
       - .:/repo:ro
@@ -169,4 +172,5 @@ services:
     networks:
       - flagguard-net
     depends_on:
-      - flagsmith
+      flagsmith:
+        condition: service_healthy

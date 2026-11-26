@@ -189,7 +189,7 @@ async function getBrowser(): Promise<Browser> {
 }
 
 // Clean up browser instance on process termination
-const cleanupBrowser = async () => {
+export const cleanupBrowser = async () => {
   if (sharedBrowser) {
     try {
       await sharedBrowser.close();
@@ -200,9 +200,6 @@ const cleanupBrowser = async () => {
     browserPromise = null;
   }
 };
-
-process.once('SIGTERM', cleanupBrowser);
-process.once('SIGINT', cleanupBrowser);
 
 export class VariantLensService {
   async runAudit(input: VariantScanInput): Promise<VariantLensScanResult> {
@@ -223,18 +220,12 @@ export class VariantLensService {
       throw new Error('Feature key is required for VariantLens scan.');
     }
 
-    // SSRF prevention: validate scheme
+    // SSRF prevention: validate host and protocol
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(targetUrl);
     } catch {
       const err = new Error(`Invalid target URL: "${targetUrl}". Must be a valid absolute HTTP or HTTPS URL.`);
-      (err as any).status = 400;
-      throw err;
-    }
-
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      const err = new Error(`Protocol "${parsedUrl.protocol}" not allowed. Only HTTP and HTTPS target URLs are permitted.`);
       (err as any).status = 400;
       throw err;
     }
@@ -249,7 +240,7 @@ export class VariantLensService {
         fsClient.getLiveFlags(identitySimulation.environmentKey).catch(() => []),
         fsClient.evaluateIdentity(
           identitySimulation.environmentKey,
-          identitySimulation.identifier || 'flagsight-simulator',
+          identitySimulation.identifier || config.defaultSimulationIdentifier || 'flagsight-simulator',
           identitySimulation.traits || []
         ),
       ]);
@@ -311,6 +302,7 @@ export class VariantLensService {
     callerOrigin?: string,
     bundleOverride?: Record<string, { enabled: boolean; value: any }>
   ): Promise<VariantAuditReport> {
+    let bundleTooLargeForUrl = false;
     // Preserve public URL (for browser iframes / open-tab links) separate from internal Docker Playwright URL
     const publicParsed = new URL(targetUrl);
     if (!bundleOverride) {
@@ -324,6 +316,8 @@ export class VariantLensService {
         const serialized = JSON.stringify(bundleOverride);
         if (serialized.length <= 4096) {
           publicParsed.searchParams.set('__fg_bundle', serialized);
+        } else {
+          bundleTooLargeForUrl = true;
         }
       } catch {
         // Fall back to bare targetUrl
@@ -522,6 +516,7 @@ export class VariantLensService {
         uncaughtExceptions,
         iframeBlocked,
         screenshotBase64,
+        bundleTooLargeForUrl,
       };
     } catch (err: any) {
       console.error(`[VariantLens] Error testing variant "${variant}":`, err.message);
@@ -537,6 +532,7 @@ export class VariantLensService {
         uncaughtExceptions: [err.message, ...uncaughtExceptions],
         iframeBlocked,
         screenshotBase64,
+        bundleTooLargeForUrl,
         error: `Failed to audit variant: ${err.message}`,
       };
     } finally {

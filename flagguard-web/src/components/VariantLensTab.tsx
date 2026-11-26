@@ -385,7 +385,7 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
         {variants.map((variant) => {
           const report = getReport(variant);
           const isExpanded = Boolean(expandedVariants[variant]);
-          const defaultScreenshot = Boolean(report?.iframeBlocked) || Boolean(hasSimulationReports && report?.screenshotBase64);
+          const defaultScreenshot = Boolean(report?.iframeBlocked) || Boolean(report?.bundleTooLargeForUrl) || Boolean(hasSimulationReports && report?.screenshotBase64);
           const showScreenshot = forceScreenshotMode[variant] ?? defaultScreenshot;
           const overrideUrl =
             hasSimulationReports && report?.url
@@ -457,8 +457,14 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
 
               {/* Viewport Window */}
               <div className="p-4 bg-slate-950/50 flex flex-col items-center justify-center border-b border-slate-800/80 relative">
-                {/* Fallback Banner for Iframe Blocking */}
-                {report?.iframeBlocked && (
+                {/* Fallback Banner for Iframe Blocking or Bundle Too Large */}
+                {report?.bundleTooLargeForUrl && (
+                  <div className="w-full mb-3 bg-amber-950/40 border border-amber-500/30 text-amber-300 px-3 py-1.5 rounded-lg text-[11px] flex items-center justify-between">
+                    <span>⚠️ Simulation bundle exceeds 4KB URL cap; displaying verified Playwright capture.</span>
+                    <span className="font-semibold text-amber-400">Headless Screenshot</span>
+                  </div>
+                )}
+                {report?.iframeBlocked && !report?.bundleTooLargeForUrl && (
                   <div className="w-full mb-3 bg-amber-950/40 border border-amber-500/30 text-amber-300 px-3 py-1.5 rounded-lg text-[11px] flex items-center justify-between">
                     <span>⚠️ External site blocks iframe embedding (X-Frame-Options / CSP).</span>
                     <span className="font-semibold text-amber-400">Showing Playwright Screenshot</span>
