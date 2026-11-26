@@ -10,6 +10,16 @@ export default function DemoStorePage() {
     let cancelled = false;
 
     const initFlagsmith = async () => {
+      // Skip live Flagsmith SDK network initialization when running under Playwright or query overrides
+      if (typeof window !== 'undefined') {
+        const search = window.location.search;
+        const hasQueryOverride = search.includes('__fg_flag=') || search.includes('__fg_bundle=');
+        const hasWindowBundle = Boolean((window as any).__FG_BUNDLE__);
+        if (hasQueryOverride || hasWindowBundle) {
+          return;
+        }
+      }
+
       let environmentKey = process.env.NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY || '';
       let api = process.env.NEXT_PUBLIC_FLAGSMITH_API_URL || 'http://localhost:8000/api/v1';
 

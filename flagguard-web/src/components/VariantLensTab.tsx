@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Play, 
   RefreshCw, 
@@ -127,6 +127,11 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
   const [forceScreenshotMode, setForceScreenshotMode] = useState<Record<string, boolean | undefined>>({});
   const [selectedSegment, setSelectedSegment] = useState<string>('');
   const [traitInput, setTraitInput] = useState<string>('');
+  const [isSimulationDismissed, setIsSimulationDismissed] = useState<boolean>(false);
+
+  useEffect(() => {
+    setIsSimulationDismissed(false);
+  }, [selectedFeature]);
 
   const parseTraits = (raw: string): Array<{ key: string; value: string | number | boolean }> => {
     return raw
@@ -150,13 +155,15 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
   // Determine variants for the selected feature using unified helper, or simulation variants when active
   const currentFeature = features.find((f) => f.name === selectedFeature);
   const featureVariants = getFeatureVariants(currentFeature);
-  const hasSimulationReports = Boolean(
+  const isSimulation = Boolean(
     auditResults &&
       auditResults.featureKey === selectedFeature &&
-      auditResults.reports.some(
-        (r) => r.variant === 'baseline' || r.variant === 'simulated_traits' || r.variant.startsWith('segment:')
-      )
+      (auditResults.isSimulationResult ||
+        auditResults.reports.some(
+          (r) => r.variant === 'simulated_traits' || r.variant.startsWith('segment:')
+        ))
   );
+  const hasSimulationReports = !isSimulationDismissed && isSimulation;
   const variants = hasSimulationReports
     ? auditResults!.reports.map((r) => r.variant)
     : featureVariants;
@@ -224,7 +231,10 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
 
             {/* Run Audit Button */}
             <button
-              onClick={() => onRunAudit(viewport)}
+              onClick={() => {
+                setIsSimulationDismissed(false);
+                onRunAudit(viewport);
+              }}
               disabled={isAuditing || !selectedFeature}
               className="flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-2.5 rounded-lg text-xs font-semibold shadow-lg shadow-emerald-600/30 transition-all disabled:opacity-50"
             >
@@ -322,14 +332,15 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
             </div>
             <div>
               <button
-                onClick={() =>
+                onClick={() => {
+                  setIsSimulationDismissed(false);
                   onRunAudit(viewport, {
                     environmentKey: selectedEnv,
                     identifier: selectedSegment ? `segment-${selectedSegment}` : 'flagsight-simulator',
                     traits: parseTraits(traitInput),
                     ...(selectedSegment ? { segmentName: selectedSegment } : {}),
-                  })
-                }
+                  });
+                }}
                 disabled={isAuditing || !selectedFeature}
                 className="w-full flex items-center justify-center space-x-2 bg-purple-600/80 hover:bg-purple-500 text-white px-4 py-2 rounded-lg text-xs font-semibold transition-all disabled:opacity-50"
               >
@@ -339,6 +350,27 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
           </div>
         )}
       </div>
+
+      {/* Simulation Mode Indicator & Exit Banner */}
+      {hasSimulationReports && (
+        <div className="bg-purple-950/40 border border-purple-500/30 rounded-xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs shadow-lg">
+          <div className="flex items-center space-x-2.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-purple-400 animate-pulse shrink-0" />
+            <div>
+              <span className="text-purple-200 font-semibold mr-1.5">Simulation Active:</span>
+              <span className="text-slate-300">
+                Viewing baseline vs simulated identity traits / segment.
+              </span>
+            </div>
+          </div>
+          <button
+            onClick={() => setIsSimulationDismissed(true)}
+            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 rounded-lg text-xs font-medium transition-colors shrink-0"
+          >
+            Exit Simulation (View Feature Variants)
+          </button>
+        </div>
+      )}
 
       {/* Side-by-Side Live Variant Grid */}
       {!selectedFeature ? (

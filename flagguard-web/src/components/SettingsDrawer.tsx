@@ -1,29 +1,37 @@
 'use client';
 
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Server, Key, Globe, CheckCircle2, AlertCircle, RefreshCw, Sliders } from 'lucide-react';
+
+export interface SavedSettings {
+  apiUrl: string;
+  adminToken: string;
+  backendUrl: string;
+  targetAppUrl: string;
+  staleDaysThreshold: number;
+}
 
 interface SettingsDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   apiUrl: string;
-  setApiUrl: (url: string) => void;
+  setApiUrl?: (url: string) => void;
   adminToken: string;
-  setAdminToken: (token: string) => void;
+  setAdminToken?: (token: string) => void;
   backendUrl: string;
-  setBackendUrl: (url: string) => void;
+  setBackendUrl?: (url: string) => void;
   targetAppUrl: string;
-  setTargetAppUrl: (url: string) => void;
+  setTargetAppUrl?: (url: string) => void;
   staleDaysThreshold: number;
-  setStaleDaysThreshold: (days: number) => void;
-  onTestConnection: () => void;
+  setStaleDaysThreshold?: (days: number) => void;
+  onTestConnection: (draftSettings?: { apiUrl: string; adminToken: string; backendUrl: string }) => void;
   isTesting: boolean;
   connectionStatus: {
     tested: boolean;
     valid: boolean;
     message: string;
   };
-  onSave: () => void;
+  onSave: (settings?: SavedSettings) => void;
 }
 
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
@@ -44,11 +52,86 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   connectionStatus,
   onSave,
 }) => {
+  // Local draft state isolates form inputs from active dashboard queries until 'Apply & Save' is clicked
+  const [draftApiUrl, setDraftApiUrl] = useState(apiUrl);
+  const [draftAdminToken, setDraftAdminToken] = useState(adminToken);
+  const [draftBackendUrl, setDraftBackendUrl] = useState(backendUrl);
+  const [draftTargetAppUrl, setDraftTargetAppUrl] = useState(targetAppUrl);
+  const [draftStaleDays, setDraftStaleDays] = useState(staleDaysThreshold);
+  const drawerRef = useRef<HTMLDivElement>(null);
+
+  // Sync draft state from active props whenever drawer opens
+  useEffect(() => {
+    if (isOpen) {
+      setDraftApiUrl(apiUrl);
+      setDraftAdminToken(adminToken);
+      setDraftBackendUrl(backendUrl);
+      setDraftTargetAppUrl(targetAppUrl);
+      setDraftStaleDays(staleDaysThreshold);
+    }
+  }, [isOpen, apiUrl, adminToken, backendUrl, targetAppUrl, staleDaysThreshold]);
+
+  const handleCancel = () => {
+    setDraftApiUrl(apiUrl);
+    setDraftAdminToken(adminToken);
+    setDraftBackendUrl(backendUrl);
+    setDraftTargetAppUrl(targetAppUrl);
+    setDraftStaleDays(staleDaysThreshold);
+    onClose();
+  };
+
+  // Handle Escape key to dismiss without saving
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, apiUrl, adminToken, backendUrl, targetAppUrl, staleDaysThreshold, onClose]);
+
   if (!isOpen) return null;
 
+  const handleApply = () => {
+    const clampedDays = Math.max(0, Math.min(365, draftStaleDays));
+    const saved: SavedSettings = {
+      apiUrl: draftApiUrl.trim(),
+      adminToken: draftAdminToken.trim(),
+      backendUrl: draftBackendUrl.trim(),
+      targetAppUrl: draftTargetAppUrl.trim(),
+      staleDaysThreshold: clampedDays,
+    };
+    // Update parent state and localStorage on save
+    if (setApiUrl) setApiUrl(saved.apiUrl);
+    if (setAdminToken) setAdminToken(saved.adminToken);
+    if (setBackendUrl) setBackendUrl(saved.backendUrl);
+    if (setTargetAppUrl) setTargetAppUrl(saved.targetAppUrl);
+    if (setStaleDaysThreshold) setStaleDaysThreshold(saved.staleDaysThreshold);
+
+    onSave(saved);
+    onClose();
+  };
+
+  const handleBackdropClick = (e: React.MouseEvent) => {
+    if (e.target === e.currentTarget) {
+      handleCancel();
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden bg-slate-950/70 backdrop-blur-sm transition-opacity flex justify-end">
-      <div className="w-full max-w-md bg-slate-900 border-l border-slate-800 h-full p-6 flex flex-col shadow-2xl overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-drawer-title"
+      onClick={handleBackdropClick}
+      className="fixed inset-0 z-50 overflow-hidden bg-slate-950/70 backdrop-blur-sm transition-opacity flex justify-end"
+    >
+      <div
+        ref={drawerRef}
+        className="w-full max-w-md bg-slate-900 border-l border-slate-800 h-full p-6 flex flex-col shadow-2xl overflow-y-auto"
+      >
         {/* Drawer Header */}
         <div className="flex items-center justify-between border-b border-slate-800 pb-4">
           <div className="flex items-center space-x-2.5">
@@ -56,12 +139,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               <Sliders className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">Runtime Settings</h2>
+              <h2 id="settings-drawer-title" className="text-base font-bold text-white">Runtime Settings</h2>
               <p className="text-xs text-slate-400">Dynamic Flagsmith connection & target parameters</p>
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleCancel}
+            aria-label="Close settings drawer"
             className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
           >
             <X className="h-5 w-5" />
@@ -72,14 +156,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         <div className="flex-1 py-6 space-y-5 text-xs">
           {/* Flagsmith API URL */}
           <div className="space-y-1.5">
-            <label className="flex items-center space-x-1.5 font-medium text-slate-300">
+            <label htmlFor="settings-api-url" className="flex items-center space-x-1.5 font-medium text-slate-300">
               <Server className="h-3.5 w-3.5 text-emerald-400" />
               <span>Flagsmith API URL</span>
             </label>
             <input
+              id="settings-api-url"
               type="text"
-              value={apiUrl}
-              onChange={(e) => setApiUrl(e.target.value)}
+              value={draftApiUrl}
+              onChange={(e) => setDraftApiUrl(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
               placeholder="http://localhost:8000/api/v1"
             />
@@ -90,14 +175,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
           {/* Admin Token */}
           <div className="space-y-1.5">
-            <label className="flex items-center space-x-1.5 font-medium text-slate-300">
+            <label htmlFor="settings-admin-token" className="flex items-center space-x-1.5 font-medium text-slate-300">
               <Key className="h-3.5 w-3.5 text-amber-400" />
               <span>Flagsmith Admin / Master Token</span>
             </label>
             <input
+              id="settings-admin-token"
               type="password"
-              value={adminToken}
-              onChange={(e) => setAdminToken(e.target.value)}
+              value={draftAdminToken}
+              onChange={(e) => setDraftAdminToken(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500 font-mono"
               placeholder="Paste Flagsmith Organisation API Key or Token"
             />
@@ -108,14 +194,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
           {/* Backend API Engine URL */}
           <div className="space-y-1.5">
-            <label className="flex items-center space-x-1.5 font-medium text-slate-300">
+            <label htmlFor="settings-backend-url" className="flex items-center space-x-1.5 font-medium text-slate-300">
               <Server className="h-3.5 w-3.5 text-cyan-400" />
               <span>FlagGuard API Engine URL</span>
             </label>
             <input
+              id="settings-backend-url"
               type="text"
-              value={backendUrl}
-              onChange={(e) => setBackendUrl(e.target.value)}
+              value={draftBackendUrl}
+              onChange={(e) => setDraftBackendUrl(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
               placeholder="http://localhost:4000"
             />
@@ -126,14 +213,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
           {/* Target App URL for VariantLens */}
           <div className="space-y-1.5">
-            <label className="flex items-center space-x-1.5 font-medium text-slate-300">
+            <label htmlFor="settings-target-app-url" className="flex items-center space-x-1.5 font-medium text-slate-300">
               <Globe className="h-3.5 w-3.5 text-purple-400" />
               <span>Target App Base URL (VariantLens)</span>
             </label>
             <input
+              id="settings-target-app-url"
               type="text"
-              value={targetAppUrl}
-              onChange={(e) => setTargetAppUrl(e.target.value)}
+              value={draftTargetAppUrl}
+              onChange={(e) => setDraftTargetAppUrl(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
               placeholder="http://localhost:3001"
             />
@@ -144,26 +232,36 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
           {/* Stale Days Threshold */}
           <div className="space-y-1.5">
-            <label className="font-medium text-slate-300">
+            <label htmlFor="settings-stale-days" className="font-medium text-slate-300">
               Stale Flags Threshold (Days)
             </label>
             <input
+              id="settings-stale-days"
               type="number"
-              min={1}
+              min={0}
               max={365}
-              value={staleDaysThreshold}
-              onChange={(e) => setStaleDaysThreshold(Number(e.target.value))}
+              value={draftStaleDays}
+              onChange={(e) => {
+                const parsed = parseInt(e.target.value, 10);
+                setDraftStaleDays(Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(365, parsed)));
+              }}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
             />
             <p className="text-[11px] text-slate-500">
-              Flags 100% active older than this duration are flagged as technical debt.
+              Flags 100% active older than this duration are flagged as technical debt. Set to 0 to audit new flags immediately.
             </p>
           </div>
 
           {/* Connection Test Box */}
           <div className="pt-2">
             <button
-              onClick={onTestConnection}
+              onClick={() =>
+                onTestConnection({
+                  apiUrl: draftApiUrl.trim(),
+                  adminToken: draftAdminToken.trim(),
+                  backendUrl: draftBackendUrl.trim(),
+                })
+              }
               disabled={isTesting}
               className="w-full flex items-center justify-center space-x-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 py-2.5 rounded-lg font-medium transition-colors disabled:opacity-50"
             >
@@ -181,11 +279,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </button>
 
             {connectionStatus.tested && (
-              <div className={`mt-3 p-3 rounded-lg border flex items-start space-x-2 ${
-                connectionStatus.valid
-                  ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
-                  : 'bg-red-950/40 border-red-500/30 text-red-300'
-              }`}>
+              <div
+                className={`mt-3 p-3 rounded-lg border flex items-start space-x-2 ${
+                  connectionStatus.valid
+                    ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
+                    : 'bg-red-950/40 border-red-500/30 text-red-300'
+                }`}
+              >
                 {connectionStatus.valid ? (
                   <CheckCircle2 className="h-4 w-4 mt-0.5 text-emerald-400 shrink-0" />
                 ) : (
@@ -200,19 +300,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         {/* Drawer Footer */}
         <div className="border-t border-slate-800 pt-4 flex items-center justify-end space-x-3">
           <button
-            onClick={onClose}
+            onClick={handleCancel}
             className="px-4 py-2 rounded-lg text-xs font-medium text-slate-400 hover:text-white"
           >
             Cancel
           </button>
           <button
-            onClick={() => {
-              onSave();
-              onClose();
-            }}
+            onClick={handleApply}
             className="bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-2 rounded-lg text-xs font-semibold shadow-md shadow-emerald-600/30 transition-all"
           >
-            Apply & Save
+            Save & Apply Settings
           </button>
         </div>
       </div>

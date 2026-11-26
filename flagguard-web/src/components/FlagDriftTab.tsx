@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   FileCode, 
   Copy, 
@@ -53,10 +53,19 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
   const [filter, setFilter] = useState<'all' | 'zombies' | 'stale' | 'unused' | 'healthy' | 'dynamic'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const [expandedLocations, setExpandedLocations] = useState<Record<string, boolean>>({});
   const [actionBusyKey, setActionBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showAllMatrix, setShowAllMatrix] = useState<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
 
   const handleCopySnippet = async (key: string, snippet: string) => {
     try {
@@ -72,8 +81,14 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
         document.execCommand('copy');
         document.body.removeChild(textarea);
       }
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 2000);
+      copyTimeoutRef.current = setTimeout(() => {
+        setCopiedKey(null);
+        copyTimeoutRef.current = null;
+      }, 2000);
     } catch (err) {
       console.warn('Failed to copy to clipboard:', err);
     }
@@ -607,8 +622,10 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
                   return (
                   <tr key={rowKey} className="hover:bg-slate-800/40 transition-colors">
                     {/* Flag Name */}
-                    <td className="py-3.5 px-4 font-mono font-bold text-white flex items-center space-x-2">
-                      <span>{item.flagKey}</span>
+                    <td className="py-3.5 px-4 font-mono font-bold text-white">
+                      <div className="flex items-center space-x-2">
+                        <span>{item.flagKey}</span>
+                      </div>
                     </td>
 
                     {/* Badge */}

@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import axios from 'axios';
 import { FlagDriftTab } from '@/components/FlagDriftTab';
 import { VariantLensTab, deriveTraitsFromSegmentRules } from '@/components/VariantLensTab';
+import { SettingsDrawer } from '@/components/SettingsDrawer';
 import DashboardPage from '@/app/page';
 import type { DriftScanData, VariantLensScanResult } from '@/types/flagsight';
 
@@ -439,6 +440,65 @@ describe('VariantLensTab', () => {
     const switchBackBtn = screen.getByRole('button', { name: /View Headless Screenshot/i });
     fireEvent.click(switchBackBtn);
     expect(screen.getByAltText('Screenshot of variant simulated_traits')).toBeInTheDocument();
+
+    // Verify Exit Simulation button works and restores feature variants
+    expect(screen.getByText(/Simulation Active:/i)).toBeInTheDocument();
+    const exitSimBtn = screen.getByRole('button', { name: /Exit Simulation/i });
+    fireEvent.click(exitSimBtn);
+    expect(screen.queryByText(/Simulation Active:/i)).not.toBeInTheDocument();
+    expect(screen.getByText('default')).toBeInTheDocument();
+    expect(screen.getByText('bad_contrast')).toBeInTheDocument();
+  });
+
+  it('does not falsely trigger simulation mode when a feature variant is named baseline', () => {
+    const baselineVariantResults: VariantLensScanResult = {
+      featureKey: 'checkout_theme',
+      targetUrl: 'http://localhost:3001',
+      timestamp: '2026-11-25T10:05:00.000Z',
+      isSimulationResult: false,
+      reports: [
+        {
+          variant: 'baseline',
+          url: 'http://localhost:3001/?__fg_flag=checkout_theme&__fg_val=baseline',
+          passed: true,
+          score: 100,
+          violationsGrouped: { critical: [], serious: [], moderate: [], minor: [] },
+          totalViolations: 0,
+          consoleErrors: [],
+          uncaughtExceptions: [],
+          iframeBlocked: false,
+        },
+      ],
+    };
+
+    render(
+      <VariantLensTab
+        targetAppUrl="http://localhost:3001"
+        setTargetAppUrl={vi.fn()}
+        features={[
+          {
+            id: 1,
+            name: 'checkout_theme',
+            type: 'MULTIVARIATE',
+            multivariate_options: [
+              { string_value: 'baseline', default_percentage_allocation: 50 },
+              { string_value: 'experimental', default_percentage_allocation: 50 },
+            ],
+          },
+        ]}
+        selectedFeature="checkout_theme"
+        setSelectedFeature={vi.fn()}
+        onRunAudit={vi.fn()}
+        isAuditing={false}
+        auditResults={baselineVariantResults}
+        selectedEnv="env-key-1"
+      />
+    );
+
+    // Feature variants ('baseline' and 'experimental') must both be rendered, NOT stuck in simulation mode
+    expect(screen.queryByText(/Simulation Active:/i)).not.toBeInTheDocument();
+    expect(screen.getByText('baseline')).toBeInTheDocument();
+    expect(screen.getByText('experimental')).toBeInTheDocument();
   });
 
   it('derives matching identity traits automatically for EQUAL, IS_SET, GREATER_THAN, LESS_THAN, IN, and skips NOT_EQUAL', () => {
@@ -601,5 +661,160 @@ describe('DashboardPage SSE & Polling Cancellation', () => {
 
     expect(firstEs.close).toHaveBeenCalled();
     expect(pollSignals[0].aborted).toBe(true);
+  });
+
+  it('polling fallback aborts immediately on 404 error without looping', async () => {
+    let pollCount = 0;
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/flagsmith/projects')) {
+        return { data: [{ id: 1, name: 'Project Alpha' }] };
+      }
+      if (url.includes('/environments')) {
+        return { data: [{ id: 101, name: 'Development', api_key: 'env-key-1' }] };
+      }
+      if (url.includes('/features')) {
+        return { data: [] };
+      }
+      if (url.includes('/api/history')) {
+        return { data: { entries: [] } };
+      }
+      if (url.includes('/api/jobs/')) {
+        pollCount++;
+        const error: any = new Error('Not Found');
+        error.response = { status: 404, data: { error: 'Job not found' } };
+        throw error;
+      }
+      return { data: {} };
+    });
+
+    mockedAxios.post.mockResolvedValue({ data: { jobId: 'non-existent-job' } });
+
+    render(<DashboardPage />);
+
+    await waitFor(() => {
+      expect(createdEventSources.length).toBeGreaterThanOrEqual(1);
+    });
+
+    const es = createdEventSources[0];
+    await act(async () => {
+      es.onerror?.();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Job non-existent-job not found on server \(404\)/i)).toBeInTheDocument();
+    });
+    expect(pollCount).toBe(1);
+  });
+});
+
+describe('SettingsDrawer', () => {
+  it('isolates draft state: typing does not trigger setters or onSave until applied', () => {
+    const setApiUrl = vi.fn();
+    const setAdminToken = vi.fn();
+    const setBackendUrl = vi.fn();
+    const setTargetAppUrl = vi.fn();
+    const setStaleDaysThreshold = vi.fn();
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <SettingsDrawer
+        isOpen={true}
+        onClose={onClose}
+        apiUrl="http://localhost:8000/api/v1"
+        setApiUrl={setApiUrl}
+        adminToken="original-token"
+        setAdminToken={setAdminToken}
+        backendUrl="http://localhost:4000"
+        setBackendUrl={setBackendUrl}
+        targetAppUrl="http://localhost:3001"
+        setTargetAppUrl={setTargetAppUrl}
+        staleDaysThreshold={30}
+        setStaleDaysThreshold={setStaleDaysThreshold}
+        onTestConnection={vi.fn()}
+        isTesting={false}
+        connectionStatus={{ tested: false, valid: false, message: '' }}
+        onSave={onSave}
+      />
+    );
+
+    const tokenInput = screen.getByLabelText(/Flagsmith Admin \/ Master Token/i);
+    fireEvent.change(tokenInput, { target: { value: 'new-draft-token' } });
+
+    // Setters must NOT be called on keystroke
+    expect(setAdminToken).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Cancel discards changes and calls onClose
+    const cancelBtn = screen.getByRole('button', { name: /Cancel/i });
+    fireEvent.click(cancelBtn);
+    expect(onClose).toHaveBeenCalled();
+    expect(setAdminToken).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+
+    // When reopened, draft is re-synced to original props
+    rerender(
+      <SettingsDrawer
+        isOpen={true}
+        onClose={onClose}
+        apiUrl="http://localhost:8000/api/v1"
+        setApiUrl={setApiUrl}
+        adminToken="original-token"
+        setAdminToken={setAdminToken}
+        backendUrl="http://localhost:4000"
+        setBackendUrl={setBackendUrl}
+        targetAppUrl="http://localhost:3001"
+        setTargetAppUrl={setTargetAppUrl}
+        staleDaysThreshold={30}
+        setStaleDaysThreshold={setStaleDaysThreshold}
+        onTestConnection={vi.fn()}
+        isTesting={false}
+        connectionStatus={{ tested: false, valid: false, message: '' }}
+        onSave={onSave}
+      />
+    );
+
+    const reTokenInput = screen.getByLabelText(/Flagsmith Admin \/ Master Token/i) as HTMLInputElement;
+    expect(reTokenInput.value).toBe('original-token');
+
+    // Modifying threshold clamps within 0 to 365 on save
+    const daysInput = screen.getByLabelText(/Stale Flags Threshold \(Days\)/i);
+    fireEvent.change(daysInput, { target: { value: '-5' } });
+
+    const saveBtn = screen.getByRole('button', { name: /Save & Apply Settings/i });
+    fireEvent.click(saveBtn);
+
+    expect(setStaleDaysThreshold).toHaveBeenCalledWith(0);
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        staleDaysThreshold: 0,
+      })
+    );
+  });
+
+  it('closes on Escape key press and backdrop click', () => {
+    const onClose = vi.fn();
+    render(
+      <SettingsDrawer
+        isOpen={true}
+        onClose={onClose}
+        apiUrl="http://localhost:8000/api/v1"
+        setApiUrl={vi.fn()}
+        adminToken=""
+        setAdminToken={vi.fn()}
+        backendUrl="http://localhost:4000"
+        setBackendUrl={vi.fn()}
+        targetAppUrl="http://localhost:3001"
+        setTargetAppUrl={vi.fn()}
+        staleDaysThreshold={30}
+        setStaleDaysThreshold={vi.fn()}
+        onTestConnection={vi.fn()}
+        isTesting={false}
+        connectionStatus={{ tested: false, valid: false, message: '' }}
+      />
+    );
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalled();
   });
 });

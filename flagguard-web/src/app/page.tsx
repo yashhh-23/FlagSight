@@ -14,6 +14,22 @@ const DEFAULT_FLAGSMITH_URL = process.env.NEXT_PUBLIC_FLAGSMITH_URL || 'http://l
 const DEFAULT_BACKEND_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 const DEFAULT_TARGET_APP_URL = process.env.NEXT_PUBLIC_DEMO_APP_URL || 'http://localhost:3001';
 
+const getSafeExternalUrl = (rawUrl: string, stripApiV1 = false): string => {
+  try {
+    let clean = (rawUrl || '').trim();
+    if (stripApiV1) {
+      clean = clean.replace(/\/api\/v1\/?$/, '');
+    }
+    const parsed = new URL(clean);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Return safe fallback
+  }
+  return '#';
+};
+
 export default function DashboardPage() {
   const [activeTab, setActiveTab] = useState<'drift' | 'lens'>('drift');
 
@@ -100,29 +116,101 @@ export default function DashboardPage() {
     setIsHydrated(true);
   }, []);
 
+  // Fetch projects from backend (accepts optional overrides during settings save)
+  const fetchProjectsAndMetadata = useCallback(
+    async (override?: { backendUrl?: string; apiUrl?: string; adminToken?: string }) => {
+      setIsLoadingMetadata(true);
+      const bUrl = override?.backendUrl ?? backendUrl;
+      const aUrl = (override?.apiUrl ?? apiUrl).trim();
+      const aToken = (override?.adminToken ?? adminToken).trim();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (aUrl && aUrl !== DEFAULT_FLAGSMITH_URL) {
+        headers['x-flagsmith-api-url'] = aUrl;
+      }
+      if (aToken) {
+        headers['x-flagsmith-admin-token'] = aToken;
+      }
+
+      try {
+        const res = await axios.get(`${bUrl}/api/flagsmith/projects`, {
+          headers,
+          timeout: 8000,
+        });
+        const projs = res.data || [];
+        setProjects(projs);
+        setIsConnected(true);
+
+        setSelectedProject((prev) => (prev ? prev : projs[0]?.id ?? null));
+      } catch (err) {
+        console.warn('[Dashboard] Could not fetch projects:', err);
+        setIsConnected(false);
+      } finally {
+        setIsLoadingMetadata(false);
+      }
+    },
+    [backendUrl, apiUrl, adminToken]
+  );
+
   // Save settings handler
-  const handleSaveSettings = () => {
+  const handleSaveSettings = (savedSettings?: {
+    apiUrl: string;
+    adminToken: string;
+    backendUrl: string;
+    targetAppUrl: string;
+    staleDaysThreshold: number;
+  }) => {
+    const finalApiUrl = savedSettings ? savedSettings.apiUrl : apiUrl;
+    const finalAdminToken = savedSettings ? savedSettings.adminToken : adminToken;
+    const finalBackendUrl = savedSettings ? savedSettings.backendUrl : backendUrl;
+    const finalTargetAppUrl = savedSettings ? savedSettings.targetAppUrl : targetAppUrl;
+    const finalStaleDays = savedSettings ? savedSettings.staleDaysThreshold : staleDaysThreshold;
+
+    if (savedSettings) {
+      setApiUrl(finalApiUrl);
+      setAdminToken(finalAdminToken);
+      setBackendUrl(finalBackendUrl);
+      setTargetAppUrl(finalTargetAppUrl);
+      setStaleDaysThreshold(finalStaleDays);
+    }
+
     if (typeof window !== 'undefined') {
-      if (adminToken.trim()) {
-        localStorage.setItem('FLAGSMITH_ADMIN_TOKEN', adminToken.trim());
+      if (finalAdminToken.trim()) {
+        localStorage.setItem('FLAGSMITH_ADMIN_TOKEN', finalAdminToken.trim());
       } else {
         localStorage.removeItem('FLAGSMITH_ADMIN_TOKEN');
       }
-      localStorage.setItem('FLAGSMITH_API_URL', apiUrl);
-      localStorage.setItem('FLAGGUARD_API_URL', backendUrl);
-      localStorage.setItem('FLAGGUARD_TARGET_APP_URL', targetAppUrl);
-      localStorage.setItem('FLAGGUARD_STALE_DAYS', String(staleDaysThreshold));
+      localStorage.setItem('FLAGSMITH_API_URL', finalApiUrl);
+      localStorage.setItem('FLAGGUARD_API_URL', finalBackendUrl);
+      localStorage.setItem('FLAGGUARD_TARGET_APP_URL', finalTargetAppUrl);
+      localStorage.setItem('FLAGGUARD_STALE_DAYS', String(finalStaleDays));
     }
     autoScanAttemptedKeyRef.current = null;
-    fetchProjectsAndMetadata();
+    fetchProjectsAndMetadata({
+      backendUrl: finalBackendUrl,
+      apiUrl: finalApiUrl,
+      adminToken: finalAdminToken,
+    });
   };
 
   // Test connection function
-  const handleTestConnection = async () => {
+  const handleTestConnection = async (draft?: { apiUrl: string; adminToken: string; backendUrl: string }) => {
     setIsTestingConnection(true);
+    const targetBackend = draft ? draft.backendUrl : backendUrl;
+    const testHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    const targetApiUrl = (draft ? draft.apiUrl : apiUrl).trim();
+    if (targetApiUrl && targetApiUrl !== DEFAULT_FLAGSMITH_URL) {
+      testHeaders['x-flagsmith-api-url'] = targetApiUrl;
+    }
+    const targetToken = (draft ? draft.adminToken : adminToken).trim();
+    if (targetToken) {
+      testHeaders['x-flagsmith-admin-token'] = targetToken;
+    }
+
     try {
-      const res = await axios.get(`${backendUrl}/api/flagsmith/verify`, {
-        headers: getHeaders(),
+      const res = await axios.get(`${targetBackend}/api/flagsmith/verify`, {
+        headers: testHeaders,
         timeout: 8000,
       });
       setConnectionStatus({
@@ -183,27 +271,6 @@ export default function DashboardPage() {
     setIsLensAuditing(false);
     autoScanAttemptedKeyRef.current = null;
   };
-
-  // Fetch projects from backend
-  const fetchProjectsAndMetadata = useCallback(async () => {
-    setIsLoadingMetadata(true);
-    try {
-      const res = await axios.get(`${backendUrl}/api/flagsmith/projects`, {
-        headers: getHeaders(),
-        timeout: 8000,
-      });
-      const projs = res.data || [];
-      setProjects(projs);
-      setIsConnected(true);
-
-      setSelectedProject((prev) => (prev ? prev : projs[0]?.id ?? null));
-    } catch (err) {
-      console.warn('[Dashboard] Could not fetch projects:', err);
-      setIsConnected(false);
-    } finally {
-      setIsLoadingMetadata(false);
-    }
-  }, [backendUrl, getHeaders]);
 
   // Initial load after client settings hydration
   useEffect(() => {
@@ -389,9 +456,14 @@ export default function DashboardPage() {
                 reject(new Error(pollRes.data.error || 'Drift scan failed'));
                 return;
               }
-            } catch {
+            } catch (pollErr: any) {
               if (controller.signal.aborted) {
                 resolve();
+                return;
+              }
+              if (pollErr?.response?.status === 404) {
+                controller.signal.removeEventListener('abort', onAbort);
+                reject(new Error(`Job ${jobId} not found on server (404)`));
                 return;
               }
             }
@@ -582,9 +654,14 @@ export default function DashboardPage() {
                 reject(new Error(pollRes.data.error || 'VariantLens scan failed'));
                 return;
               }
-            } catch {
+            } catch (pollErr: any) {
               if (controller.signal.aborted) {
                 resolve();
+                return;
+              }
+              if (pollErr?.response?.status === 404) {
+                controller.signal.removeEventListener('abort', onAbort);
+                reject(new Error(`Job ${jobId} not found on server (404)`));
                 return;
               }
             }
@@ -613,6 +690,9 @@ export default function DashboardPage() {
       }
     }
   };
+
+  const safeFlagsmithUrl = getSafeExternalUrl(apiUrl, true);
+  const safeTargetAppUrl = getSafeExternalUrl(targetAppUrl);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-black">
@@ -654,10 +734,10 @@ export default function DashboardPage() {
 
             <div className="flex flex-wrap items-center gap-3">
               <a
-                href={apiUrl.replace('/api/v1', '')}
-                target="_blank"
+                href={safeFlagsmithUrl}
+                target={safeFlagsmithUrl !== '#' ? '_blank' : undefined}
                 rel="noreferrer"
-                className="flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-lg shadow-emerald-600/30 transition-all"
+                className={`flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-lg shadow-emerald-600/30 transition-all ${safeFlagsmithUrl === '#' ? 'pointer-events-none opacity-50' : ''}`}
               >
                 <Server className="h-4 w-4" />
                 <span>Flagsmith Dashboard</span>
@@ -665,10 +745,10 @@ export default function DashboardPage() {
               </a>
 
               <a
-                href={targetAppUrl}
-                target="_blank"
+                href={safeTargetAppUrl}
+                target={safeTargetAppUrl !== '#' ? '_blank' : undefined}
                 rel="noreferrer"
-                className="flex items-center space-x-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-4 py-2 rounded-xl text-xs font-bold transition-all"
+                className={`flex items-center space-x-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-4 py-2 rounded-xl text-xs font-bold transition-all ${safeTargetAppUrl === '#' ? 'pointer-events-none opacity-50' : ''}`}
               >
                 <Eye className="h-4 w-4" />
                 <span>

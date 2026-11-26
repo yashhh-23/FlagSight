@@ -120,7 +120,7 @@ To complete the hackathon scenario and test both **FlagDrift** and **VariantLens
 | Flag Key | Type | Configuration / Purpose |
 | :--- | :--- | :--- |
 | **`checkout_theme`** | **Multivariate** | **Default Value:** `default`<br>**Variant 1 Value:** `bad_contrast` (Weight: 50%)<br>*VariantLens will catch poor contrast on `bad_contrast`!* |
-| **`dark_mode_v1`** | **Standard Boolean** | Enabled (`true`).<br>*FlagDrift will flag this as a **Stale Flag** (active 100% with no changes).* |
+| **`dark_mode_v1`** | **Standard Boolean** | Enabled (`true`).<br>*FlagDrift will flag this as a **Stale Flag** (active with no recent changes).<br>💡 **Demo Tip:** On a fresh Flagsmith database, flags created today have `0` days elapsed. Open **Settings (⚙️)** in FlagGuard Studio and set **Stale Flag Threshold (Days)** to `0` so fresh demo flags are immediately detected as Stale during live demos!* |
 | **`beta_export`** | **Standard Boolean** | Created in Flagsmith, but NOT used in the demo app code.<br>*FlagDrift will flag this as an **Unused Flag**.* |
 | **`legacy_banner`** | **DO NOT CREATE IN FLAGSMITH** | This flag exists in `demo-app/src/app/page.tsx`, but is missing in Flagsmith.<br>*FlagDrift will flag this as a **Zombie Flag**!* |
 
