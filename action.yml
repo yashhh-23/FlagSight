@@ -1,0 +1,82 @@
+name: 'FlagDrift Guardian'
+description: 'Automated feature flag drift, zombie flag detection, and code debt auditing for Flagsmith'
+author: 'FlagGuard Studio'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  flagsmith-api-url:
+    description: 'Flagsmith API base URL (cloud or self-hosted)'
+    required: false
+    default: 'http://localhost:8000/api/v1'
+  flagsmith-admin-token:
+    description: 'Flagsmith Management API / Admin Token'
+    required: true
+  project-id:
+    description: 'Flagsmith Project ID or Name'
+    required: false
+    default: '1'
+  environment-key:
+    description: 'Flagsmith Environment API Key'
+    required: false
+    default: ''
+  target-path:
+    description: 'Path of repository code to scan'
+    required: false
+    default: '.'
+  stale-days-threshold:
+    description: 'Days threshold to flag active flags as stale debt'
+    required: false
+    default: '30'
+  fail-on-zombie:
+    description: 'Whether to fail the CI step if zombie flags are detected'
+    required: false
+    default: 'false'
+  github-token:
+    description: 'GitHub token (secrets.GITHUB_TOKEN) for posting/updating PR comments'
+    required: false
+    default: ''
+
+outputs:
+  zombie-count:
+    description: 'Total zombie flags found'
+    value: ${{ steps.scan.outputs.zombie_count }}
+  stale-count:
+    description: 'Total stale flags found'
+    value: ${{ steps.scan.outputs.stale_count }}
+  health-score:
+    description: 'Overall flag health score (0-100)'
+    value: ${{ steps.scan.outputs.health_score }}
+  has-zombies:
+    description: 'Whether any zombie flags were detected'
+    value: ${{ steps.scan.outputs.has_zombies }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+
+    - name: Build @flagsight/core
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        npm ci --workspace=@flagsight/core && npm run build:core
+
+    - name: Run FlagDrift Guardian CI Audit
+      id: scan
+      shell: bash
+      env:
+        FLAGSMITH_API_URL: ${{ inputs.flagsmith-api-url }}
+        FLAGSMITH_ADMIN_TOKEN: ${{ inputs.flagsmith-admin-token }}
+        PROJECT_ID: ${{ inputs.project-id }}
+        ENVIRONMENT_KEY: ${{ inputs.environment-key }}
+        TARGET_PATH: ${{ inputs.target-path }}
+        STALE_DAYS_THRESHOLD: ${{ inputs.stale-days-threshold }}
+        FAIL_ON_ZOMBIE: ${{ inputs.fail-on-zombie }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        node ${{ github.action_path }}/scripts/flagdrift-ci.mjs

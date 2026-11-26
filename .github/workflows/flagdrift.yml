@@ -1,0 +1,55 @@
+name: 'FlagDrift Guardian Audit'
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  unit-tests:
+    name: FlagGuard API & Core Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Codebase
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install & Test Core + API + Web
+        run: |
+          npm ci --ignore-scripts
+          npm run build:core
+          npm run test:api
+          npm --workspace=flagguard-web test
+          npx --workspace=flagguard-web tsc --noEmit
+
+  audit-flags:
+    name: FlagDrift Audit & Zombie Detection
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Codebase
+        uses: actions/checkout@v4
+
+      - name: Run FlagDrift Guardian
+        id: flagdrift
+        uses: ./
+        with:
+          flagsmith-api-url: ${{ secrets.FLAGSMITH_API_URL || vars.FLAGSMITH_API_URL }}
+          flagsmith-admin-token: ${{ secrets.FLAGSMITH_ADMIN_TOKEN }}
+          project-id: ${{ vars.FLAGSMITH_PROJECT_ID || '1' }}
+          environment-key: ${{ vars.FLAGSMITH_ENVIRONMENT_KEY || secrets.FLAGSMITH_ENVIRONMENT_KEY || '' }}
+          target-path: '.'
+          stale-days-threshold: '30'
+          fail-on-zombie: 'false'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
