@@ -360,14 +360,6 @@ export class DriftScannerService {
   }
 }
 
-  // Supports GitHub/GitLab branch URLs and subgroups: cleanPath.indexOf('/tree/') and cleanPath.indexOf('/-/tree/')
-  private parseAndValidateRemoteRepoUrl(
-    rawUrl: string,
-    explicitBranch?: string
-  ): { cloneUrl: string; branch?: string } {
-    return parseAndValidateRemoteRepoUrl(rawUrl, explicitBranch);
-  }
-
   private async resolveScanPath(
     targetPath?: string,
     explicitBranch?: string
@@ -385,7 +377,7 @@ export class DriftScannerService {
 
     // Check for remote Git / GitHub / GitLab URLs
     if (/^https?:\/\//i.test(trimmed) || /^git@/i.test(trimmed) || /\.git$/i.test(trimmed)) {
-      const { cloneUrl, branch } = this.parseAndValidateRemoteRepoUrl(trimmed, explicitBranch);
+      const { cloneUrl, branch } = parseAndValidateRemoteRepoUrl(trimmed, explicitBranch);
 
       const tempDir = path.join(
         os.tmpdir(),

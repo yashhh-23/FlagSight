@@ -321,7 +321,7 @@ export function generateAstCleanupPatchForContent(
         matchesFlagArg(unwrappedInit.arguments[0], flagKey, constStrings, constObjects)
       ) {
         hookVars.add(node.name.text);
-        if (ts.isVariableStatement(node.parent.parent)) {
+        if (node.parent.declarations.length === 1 && ts.isVariableStatement(node.parent.parent)) {
           hookVarStatements.set(node.name.text, node.parent.parent);
         }
       }
@@ -362,16 +362,28 @@ export function generateAstCleanupPatchForContent(
     }
 
     // Case 3: flagsmith.hasFeature('zombie') ? whenTrue : whenFalse -> whenFalse
-    if (
-      ts.isConditionalExpression(node) &&
-      isFlagCallForKey(node.condition, flagKey, constStrings, constObjects, hookVars)
-    ) {
-      edits.push({
-        start: node.getStart(sourceFile),
-        end: node.getEnd(),
-        replacement: content.slice(node.whenFalse.getStart(sourceFile), node.whenFalse.getEnd()),
-      });
-      return;
+    // and negated: !flagsmith.hasFeature('zombie') ? whenTrue : whenFalse -> whenTrue
+    if (ts.isConditionalExpression(node)) {
+      if (isFlagCallForKey(node.condition, flagKey, constStrings, constObjects, hookVars)) {
+        edits.push({
+          start: node.getStart(sourceFile),
+          end: node.getEnd(),
+          replacement: content.slice(node.whenFalse.getStart(sourceFile), node.whenFalse.getEnd()),
+        });
+        return;
+      }
+      if (
+        ts.isPrefixUnaryExpression(node.condition) &&
+        node.condition.operator === ts.SyntaxKind.ExclamationToken &&
+        isFlagCallForKey(node.condition.operand, flagKey, constStrings, constObjects, hookVars)
+      ) {
+        edits.push({
+          start: node.getStart(sourceFile),
+          end: node.getEnd(),
+          replacement: content.slice(node.whenTrue.getStart(sourceFile), node.whenTrue.getEnd()),
+        });
+        return;
+      }
     }
 
     // Case 4: {flagsmith.hasFeature('zombie') && <JSX />} or flagsmith.hasFeature('zombie') && expr

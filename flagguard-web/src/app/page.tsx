@@ -747,8 +747,14 @@ export default function DashboardPage() {
     }
   };
 
+  const clearConnectionStatus = useCallback(
+    () => setConnectionStatus({ tested: false, valid: false, message: '' }),
+    []
+  );
+
   const safeFlagsmithUrl = getSafeExternalUrl(apiUrl, true);
   const safeTargetAppUrl = getSafeExternalUrl(targetAppUrl);
+  const safeTargetHost = safeTargetAppUrl !== '#' ? new URL(safeTargetAppUrl).host : '';
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-black">
@@ -810,15 +816,7 @@ export default function DashboardPage() {
                 className={`flex items-center space-x-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-4 py-2 rounded-xl text-xs font-bold transition-all ${safeTargetAppUrl === '#' ? 'pointer-events-none opacity-50' : ''}`}
               >
                 <Eye className="h-4 w-4" />
-                <span>
-                  {(() => {
-                    try {
-                      return `Target App (${new URL(targetAppUrl).host})`;
-                    } catch {
-                      return 'Target App';
-                    }
-                  })()}
-                </span>
+                <span>{safeTargetHost ? `Target App (${safeTargetHost})` : 'Target App'}</span>
                 <ExternalLink className="h-3.5 w-3.5 opacity-70" />
               </a>
             </div>
@@ -923,7 +921,7 @@ export default function DashboardPage() {
         onTestConnection={handleTestConnection}
         isTesting={isTestingConnection}
         connectionStatus={connectionStatus}
-        onClearConnectionStatus={() => setConnectionStatus({ tested: false, valid: false, message: '' })}
+        onClearConnectionStatus={clearConnectionStatus}
         onSave={handleSaveSettings}
       />
     </div>

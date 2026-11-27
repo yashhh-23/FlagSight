@@ -1144,5 +1144,35 @@ test('scripts/core/driftEngine scanDirectory bypasses validExts when includeGlob
   }
 });
 
+test('RegexScanner ignores template-literal getValue on non-Flagsmith receivers', () => {
+  const scanner = new RegexScanner();
+  const vueCode = [
+    '<script setup>',
+    'const val = form.getValue(`field_${id}`);',
+    'const real = flagsmith.getValue(`flag_${env}`);',
+    '</script>',
+  ].join('\n');
+  const out = scanner.scan('Comp.vue', 'Comp.vue', vueCode);
+  assert.equal(out.dynamicReferences.length, 1);
+  assert.equal(out.dynamicReferences[0].expression, '`flag_${env}`');
+});
+
+test('astCleanup handles negated ternary (!flag ? a : b) and preserves multi-declarator statements', () => {
+  const negatedSource = "const label = !flagsmith.hasFeature('zombie') ? 'Keep' : 'Drop';\n";
+  const negatedDiff = generateAstCleanupPatchForContent('src/neg.ts', negatedSource, 'zombie');
+  assert.match(negatedDiff, /^\+const label = 'Keep';/m);
+
+  const multiDeclSource = [
+    "const a = 1, legacyBanner = useFlagsmithOverride('legacy_banner', false);",
+    'export function Page() {',
+    '  return <div>{a}{legacyBanner.enabled && <span>Old</span>}</div>;',
+    '}',
+  ].join('\n');
+  const multiDeclDiff = generateAstCleanupPatchForContent('src/multi.tsx', multiDeclSource, 'legacy_banner');
+  assert.doesNotMatch(multiDeclDiff, /^-const a = 1/m);
+  assert.match(multiDeclDiff, /\{a\}/);
+});
+
+
 
 

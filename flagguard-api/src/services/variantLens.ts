@@ -407,22 +407,7 @@ export class VariantLensService {
       const xFrame = headers['x-frame-options']?.toUpperCase();
       const csp = headers['content-security-policy']?.toLowerCase();
 
-      let webOriginHost = 'localhost:3000';
       const effectiveWebOrigin = callerOrigin || config.publicWebOrigin;
-      if (effectiveWebOrigin) {
-        try {
-          webOriginHost = new URL(effectiveWebOrigin).host.toLowerCase();
-        } catch {
-          // Keep default
-        }
-      }
-
-      let configWebHost = 'localhost:3000';
-      try {
-        configWebHost = new URL(config.publicWebOrigin).host.toLowerCase();
-      } catch {
-        // Keep default
-      }
 
       if (xFrame === 'DENY' || xFrame === 'SAMEORIGIN') {
         iframeBlocked = true;

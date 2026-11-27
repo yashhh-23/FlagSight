@@ -233,14 +233,20 @@ export function scanContentWithRegex(
   }
 
   const templateInterpolatedPattern = new RegExp(
-    `(?:flagsmith\\.)?(?:${allMethodsAlt})\\(\\s*(\`[^\`]*\\$\\{[^}]+\\}[^\`]*\`)`,
+    `(?<!\\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\\(\\))?)\\.)?(${allMethodsAlt})\\(\\s*(\`[^\`]*\\$\\{[^}]+\\}[^\`]*\`)`,
     'g'
   );
   let tplMatch: RegExpExecArray | null;
   while ((tplMatch = templateInterpolatedPattern.exec(cleanedContent)) !== null) {
+    const receiver = tplMatch[1];
+    const method = tplMatch[2];
+    const expression = tplMatch[3];
+    if (method === 'getValue' && receiver && !isAllowedGetValueReceiver(receiver)) {
+      continue;
+    }
     const { lineNumber, lineContent } = getLineInfo(tplMatch.index);
     dynamicReferences.push({
-      expression: tplMatch[1],
+      expression,
       filePath: relativePath,
       lineNumber,
       lineContent,
