@@ -19,15 +19,17 @@ Modern development teams leverage feature flags for rapid experimentation, canar
 
 **FlagGuard Studio** unifies **FlagDrift Guardian** (post-rollout debt & governance) and **VariantLens** (pre-rollout accessibility & visual QA) into a developer tool and GitHub Action. It integrates directly with **Flagsmith's Management API**, **Flags API**, **Audit Logs**, **Segments**, and **Webhooks** as the single source of truth.
 
-### Why FlagSight? (vs. Flagsmith Built-in Features)
+### How FlagSight Complements Flagsmith
 
-| Capability | Flagsmith Built-in | FlagSight (Track 3 Add-On) |
+Flagsmith provides built-in stale-flag indicators, code references, and environment toggles. FlagSight complements those workflows with local AST patch generation, cross-environment matrices, remote config type checks, and automated Playwright accessibility auditing:
+
+| Capability | Flagsmith Foundation | How FlagSight Complements It |
 | :--- | :--- | :--- |
-| **Stale Flag Detection** | Age / last-updated timestamp | Multi-env audit logs + **TypeScript AST code reference tracking** |
-| **Dead Code Removal** | Manual code search | **AST-generated `git apply` cleanup patches** (`flagdrift-cleanup.patch`) |
-| **Environment Parity** | Per-environment UI toggle | **Cross-Environment Drift Matrix** (detects forgotten rollouts & prod-only flags) |
-| **Remote Config Safety** | Raw value editor | **AST Type & JSON Drift Checks** (catches `JSON.parse` / `Number()` mismatches pre-deploy) |
-| **Pre-Rollout QA** | Manual previewing | **VariantLens**: Playwright + `axe-core` WCAG & crash audit driven by Flagsmith Identity evaluation |
+| **Stale Flag Detection** | Built-in stale flags & code references | Combines multi-env audit logs + local **TypeScript AST code reference tracking** |
+| **Dead Code Removal** | Identifies references in repos | Generates **AST `git apply` cleanup patches** (`flagdrift-cleanup.patch`) in dashboard & CI |
+| **Environment Parity** | Per-environment state management | Adds a **Cross-Environment Drift Matrix** (highlights forgotten rollouts & prod-only flags) |
+| **Remote Config Safety** | Typed/raw remote config values | Runs **AST Type & JSON Drift Checks** (catches `JSON.parse` / `Number()` mismatches pre-deploy) |
+| **Pre-Rollout QA** | Identity & segment evaluation API | Adds **VariantLens**: Playwright + `axe-core` WCAG & crash audit driven by Flagsmith Identity evaluation |
 
 ---
 
@@ -75,7 +77,7 @@ Modern development teams leverage feature flags for rapid experimentation, canar
 
 ## 🌟 Advanced Open-Source Flagsmith Add-Ons
 
-FlagGuard Studio integrates natively with Flagsmith's open-source capabilities to provide production-grade flag governance:
+FlagGuard Studio integrates natively with Flagsmith's open-source capabilities to provide automated flag governance and accessibility QA:
 
 ### 1. One-Click Archiving & Permanent-Tag Awareness
 - **Flagsmith Management API Integration**: Directly archive Stale or Unused flags from the dashboard with one click (`POST /api/flagsmith/projects/:id/features/:featureId/archive`).
@@ -153,7 +155,27 @@ cp .env.example .env
 docker-compose up -d --build
 ```
 
-### 3. Port Map
+### 3. Manual Flagsmith Setup (Required Before Seeding)
+1. Open **[http://localhost:8000](http://localhost:8000)** in your browser and create your initial Flagsmith admin account, Organisation, and Project (`FlagGuard Storefront`).
+2. Navigate to **Settings -> Keys** (Organisation Admin API Keys) and create an Admin API Key.
+3. Add the key to your `.env` file:
+   ```env
+   FLAGSMITH_ADMIN_TOKEN=your_copied_admin_token_here
+   ```
+
+### 4. Seed the Demo Flags
+Once `FLAGSMITH_ADMIN_TOKEN` is in `.env`, run:
+```bash
+npm run seed
+```
+This uses `@flagsmith/cli` (when installed, with Management API fallback) to create `checkout_theme`, `dark_mode_v1`, and `beta_export`, intentionally omits `legacy_banner` for Zombie detection, and writes `NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY` into `.env`.
+
+### 5. End-to-End Demo Story
+1. **Flagsmith Flag Change -> Re-Scan**: Update `checkout_theme` or evaluate an identity/segment in Flagsmith (or trigger the Flagsmith Webhook to `POST /api/webhooks/flagsmith`).
+2. **VariantLens Catches Contrast Failure**: Run VariantLens in **Evaluated via Flagsmith Engine** mode (`http://localhost:3000`). FlagGuard evaluates baseline vs. the Flagsmith identity via `/api/v1/identities/`, renders the Flagsmith-served `bad_contrast` variant in Playwright + `axe-core`, and flags the WCAG 2.1 AA contrast failure (~1.3:1).
+3. **FlagDrift Produces Cleanup Patch**: Run FlagDrift Guardian on the repository. It detects `legacy_banner` as a **Zombie Flag** (missing in Flagsmith), `dark_mode_v1` as **Stale**, and `beta_export` as **Unused**, and generates a `git apply`-ready `flagdrift-cleanup.patch` unified diff.
+
+### 6. Port Map
 | Service | URL | Role |
 | :--- | :--- | :--- |
 | **Flagsmith Admin UI & API** | `http://localhost:8000` | Feature Flag Management Engine |
@@ -193,16 +215,13 @@ Includes:
 
 ## 🛠️ Flagsmith CLI Integration
 
-FlagGuard connects seamlessly with the official `@flagsmith/cli`:
+`npm run seed` uses `@flagsmith/cli` (`flagsmith feature create`) when installed to provision demo flags, falling back cleanly to the Management API if the CLI is absent:
 
 ```bash
 # Install globally
 npm install -g @flagsmith/cli
 
-# Run directly with flags:
-flagsmith --api-url http://localhost:8000/api/v1 --api-key <YOUR_ADMIN_TOKEN> project list
-
-# Or configure environment variables in your terminal session:
+# Configure environment variables in your terminal session:
 # (PowerShell)
 $env:FLAGSMITH_API_URL="http://localhost:8000/api/v1"
 $env:FLAGSMITH_API_KEY="<YOUR_ADMIN_TOKEN>"
@@ -211,9 +230,9 @@ $env:FLAGSMITH_API_KEY="<YOUR_ADMIN_TOKEN>"
 export FLAGSMITH_API_URL="http://localhost:8000/api/v1"
 export FLAGSMITH_API_KEY="<YOUR_ADMIN_TOKEN>"
 
-# Test listing projects and environments directly from CLI
+# Test listing projects and features directly from CLI
 flagsmith project list
-flagsmith environment list
+flagsmith feature list --project 1
 ```
 
 ---

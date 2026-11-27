@@ -91,13 +91,9 @@ irm https://raw.githubusercontent.com/Flagsmith/flagsmith-cli/main/install.ps1 |
 ```
 
 ### Connecting CLI to your Self-Hosted Instance:
-Because you are running self-hosted Flagsmith at `http://localhost:8000/api/v1`, pass your custom `--api-url` and `--api-key` (the Admin Token created in Step 3):
+Because you are running self-hosted Flagsmith at `http://localhost:8000/api/v1`, export `FLAGSMITH_API_URL` and `FLAGSMITH_API_KEY` (the Admin Token created in Step 3) in your terminal session:
 
 ```bash
-# Test connection and list projects
-flagsmith --api-url http://localhost:8000/api/v1 --api-key <YOUR_ADMIN_TOKEN> project list
-
-# Or export them as environment variables in your terminal session:
 # (PowerShell)
 $env:FLAGSMITH_API_URL="http://localhost:8000/api/v1"
 $env:FLAGSMITH_API_KEY="<YOUR_ADMIN_TOKEN>"
@@ -120,7 +116,7 @@ Once your `FLAGSMITH_ADMIN_TOKEN` is set in `.env`, run:
 ```bash
 npm run seed
 ```
-This script verifies `@flagsmith/cli` connectivity (when installed), provisions the 3 active Flagsmith demo flags (`checkout_theme`, `dark_mode_v1`, `beta_export`), leaves `legacy_banner` omitted for Zombie detection, and automatically writes `NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY` into `.env`.
+This script uses `@flagsmith/cli` (`flagsmith feature create`) when installed—with a Management API fallback—to provision the 3 active Flagsmith demo flags (`checkout_theme`, `dark_mode_v1`, `beta_export`), leaves `legacy_banner` omitted for Zombie detection, and automatically writes `NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY` into `.env`.
 
 ### Option B: Manual Flagsmith UI Setup
 Create the 3 active flags below in the Flagsmith UI under the `Development` environment (the 4th demo scenario, `legacy_banner`, is intentionally omitted to test Zombie flag detection):
