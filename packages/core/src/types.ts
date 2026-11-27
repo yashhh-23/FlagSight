@@ -145,8 +145,6 @@ export interface DriftScanResult {
   configDriftWarnings?: ConfigDriftWarning[];
 }
 
-export type DriftScanData = DriftScanResult;
-
 export interface FeatureDefinitionLike {
   id: number;
   name: string;

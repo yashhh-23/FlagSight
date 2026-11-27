@@ -10,6 +10,7 @@ import {
   splitGlobsOutsideBraces,
   loadGitignorePatterns,
   generateCleanupSnippet,
+  scanContentWithRegex,
 } from '../../packages/core/dist/index.js';
 
 // Re-export shared core logic to maintain full backward compatibility and zero duplication
@@ -23,6 +24,7 @@ export {
   splitGlobsOutsideBraces,
   loadGitignorePatterns,
   generateCleanupSnippet,
+  scanContentWithRegex,
 };
 
 /**
@@ -240,27 +242,7 @@ export function scanDirectory(
  * Supports string literals, array useFlags, const string resolution, and const object property resolution
  * for full parity between GitHub Actions CI and dashboard AST scanner.
  */
-export function extractFlagsFromFiles(files, rootDir) {
-  const isAllowedGetValueReceiver = (receiver) => {
-    if (!receiver) return true;
-    const r = receiver.toLowerCase();
-    return r === 'flagsmith' || r === 'flagsmithclient' || r === 'flags' || r === 'fg' || r.includes('flagsmith');
-  };
-
-  const literalPatterns = [
-    { regex: /(?:flagsmith\.)?hasFeature\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'hasFeature' },
-    { regex: /(?<!\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\(\))?)\.)?getValue\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'getValue', checkReceiver: true },
-    { regex: /(?:flagsmith\.)?getFeatureState\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'getFeatureState' },
-    { regex: /(?:flagsmith\.)?isFeatureEnabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'isFeatureEnabled' },
-    { regex: /(?:flagsmith\.)?is_feature_enabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'is_feature_enabled' },
-    { regex: /(?:flagsmith\.)?get_feature_value\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'get_feature_value' },
-    { regex: /useFlagsmithOverride\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, patternType: 'useFlagsmithOverride' },
-  ];
-
-  const arrayPattern = /useFlags\(\s*\[([^\]]+)\]\s*\)/g;
-  const dynamicPattern = /(?<!(?:function\s+|def\s+|class\s+|\.))(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\(\))?)\.)?(hasFeature|getValue|getFeatureState|isFeatureEnabled|is_feature_enabled|get_feature_value|useFlagsmithOverride)\(\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)\s*[,)]/g;
-  const templateInterpolatedPattern = /(?<!\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*)\.)?(hasFeature|getValue|getFeatureState|isFeatureEnabled|is_feature_enabled|get_feature_value|useFlagsmithOverride)\(\s*(`[^`]*\$\{[^}]+\}[^`]*`)/g;
-
+export function extractFlagsFromFiles(files, rootDir, customConfig = {}) {
   const codeFlags = new Map();
   const dynamicRefs = [];
 
@@ -273,158 +255,18 @@ export function extractFlagsFromFiles(files, rootDir) {
       continue;
     }
 
-    const lineOffsets = [0];
-    for (let i = 0; i < rawContent.length; i++) {
-      if (rawContent[i] === '\n') {
-        lineOffsets.push(i + 1);
-      }
+    const { references, dynamicReferences } = scanContentWithRegex(filePath, relPath, rawContent, {
+      resolveConstants: true,
+      customFlagMethods: customConfig?.customFlagMethods,
+      customFlagReceivers: customConfig?.customFlagReceivers,
+    });
+
+    for (const ref of references) {
+      const existing = codeFlags.get(ref.flagKey) || [];
+      existing.push(ref);
+      codeFlags.set(ref.flagKey, existing);
     }
-
-    const getLineInfo = (index) => {
-      let low = 0;
-      let high = lineOffsets.length - 1;
-      while (low <= high) {
-        const mid = (low + high) >> 1;
-        if (lineOffsets[mid] <= index) {
-          low = mid + 1;
-        } else {
-          high = mid - 1;
-        }
-      }
-      const lineNumber = high + 1;
-      const lineStart = lineOffsets[high];
-      const nextStart = high + 1 < lineOffsets.length ? lineOffsets[high + 1] : rawContent.length;
-      const lineContent = rawContent.slice(lineStart, nextStart).replace(/\r?\n$/, '').trim();
-      return { lineNumber, lineContent };
-    };
-
-    const isPython = filePath.endsWith('.py');
-    let cleanedContent = rawContent;
-    if (isPython) {
-      const pyTokenRegex = /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')|(#[^\r\n]*)/g;
-      cleanedContent = rawContent.replace(pyTokenRegex, (match, strLiteral, lineComment) => {
-        if (strLiteral) return strLiteral;
-        if (lineComment) return ' '.repeat(lineComment.length);
-        return match;
-      });
-    } else {
-      const jsTokenRegex = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|(?<=[=(,:!&|?{}\[;\n\s])\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^\/\\\r\n])+\/[gimsuy]*)|(\/\*[\s\S]*?\*\/)|(\/\/[^\r\n]*)/g;
-      cleanedContent = rawContent.replace(jsTokenRegex, (match, strLiteral, blockComment, lineComment) => {
-        if (strLiteral) return strLiteral;
-        if (blockComment) return blockComment.replace(/[^\r\n]/g, ' ');
-        if (lineComment) return ' '.repeat(lineComment.length);
-        return match;
-      });
-    }
-
-    // Static constant resolution for JS/TS: resolve const FLAG = '...' and const FLAGS = { CHECKOUT: '...' }
-    // Provides full parity with TsAstScanner for constants without requiring external dependencies
-    const constStrings = new Map();
-    const constObjects = new Map();
-    if (!isPython) {
-      const constStrRegex = /(?:export\s+)?const\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*['"`]([a-zA-Z0-9_\-:]+)['"`]/g;
-      let csMatch;
-      while ((csMatch = constStrRegex.exec(cleanedContent)) !== null) {
-        constStrings.set(csMatch[1], csMatch[2]);
-      }
-
-      const constObjRegex = /(?:export\s+)?const\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*(?:Object\.freeze\()?\s*\{([^}]+)\}/g;
-      let coMatch;
-      while ((coMatch = constObjRegex.exec(cleanedContent)) !== null) {
-        const objName = coMatch[1];
-        const body = coMatch[2];
-        const propRegex = /([a-zA-Z_$][a-zA-Z0-9_$]*)\s*:\s*['"`]([a-zA-Z0-9_\-:]+)['"`]/g;
-        let propMatch;
-        const props = new Map();
-        while ((propMatch = propRegex.exec(body)) !== null) {
-          props.set(propMatch[1], propMatch[2]);
-        }
-        if (props.size > 0) {
-          constObjects.set(objName, props);
-        }
-      }
-    }
-
-    // Check literal patterns
-    for (const { regex, patternType, checkReceiver } of literalPatterns) {
-      regex.lastIndex = 0;
-      let match;
-      while ((match = regex.exec(cleanedContent)) !== null) {
-        if (checkReceiver && !isAllowedGetValueReceiver(match[1])) {
-          continue;
-        }
-        const key = checkReceiver ? match[2] : match[1];
-        const { lineNumber, lineContent } = getLineInfo(match.index);
-        const existing = codeFlags.get(key) || [];
-        existing.push({ filePath: relPath, lineNumber, lineContent, patternType });
-        codeFlags.set(key, existing);
-      }
-    }
-
-    // Check array pattern: useFlags(['flagA', 'flagB']) with per-item line tracking
-    arrayPattern.lastIndex = 0;
-    let arrayMatch;
-    while ((arrayMatch = arrayPattern.exec(cleanedContent)) !== null) {
-      const itemsRaw = arrayMatch[1];
-      const itemsStartOffset = arrayMatch.index + arrayMatch[0].indexOf(itemsRaw);
-      const itemRegex = /['"`]([a-zA-Z0-9_\-:]+)['"`]/g;
-      let itemMatch;
-      while ((itemMatch = itemRegex.exec(itemsRaw)) !== null) {
-        const key = itemMatch[1];
-        const { lineNumber, lineContent } = getLineInfo(itemsStartOffset + itemMatch.index);
-        const existing = codeFlags.get(key) || [];
-        existing.push({ filePath: relPath, lineNumber, lineContent, patternType: 'useFlags' });
-        codeFlags.set(key, existing);
-      }
-    }
-
-    // Check dynamic & const-resolved patterns
-    dynamicPattern.lastIndex = 0;
-    let dynMatch;
-    while ((dynMatch = dynamicPattern.exec(cleanedContent)) !== null) {
-      const receiver = dynMatch[1];
-      const patternType = dynMatch[2];
-      const expr = dynMatch[3];
-      if (patternType === 'getValue' && !isAllowedGetValueReceiver(receiver)) {
-        continue;
-      }
-      if (!expr.startsWith("'") && !expr.startsWith('"') && !expr.startsWith('`')) {
-        if (!['true', 'false', 'null', 'undefined'].includes(expr)) {
-          let resolvedKey = null;
-          if (constStrings.has(expr)) {
-            resolvedKey = constStrings.get(expr);
-          } else if (expr.includes('.')) {
-            const [obj, prop] = expr.split('.');
-            if (constObjects.has(obj) && constObjects.get(obj).has(prop)) {
-              resolvedKey = constObjects.get(obj).get(prop);
-            }
-          }
-
-          const { lineNumber, lineContent } = getLineInfo(dynMatch.index);
-          if (resolvedKey) {
-            const existing = codeFlags.get(resolvedKey) || [];
-            existing.push({ filePath: relPath, lineNumber, lineContent, patternType });
-            codeFlags.set(resolvedKey, existing);
-          } else {
-            dynamicRefs.push({ expression: expr, filePath: relPath, lineNumber, lineContent, patternType: 'dynamic_variable' });
-          }
-        }
-      }
-    }
-
-    // Check template literal expressions
-    templateInterpolatedPattern.lastIndex = 0;
-    let tplMatch;
-    while ((tplMatch = templateInterpolatedPattern.exec(cleanedContent)) !== null) {
-      const receiver = tplMatch[1];
-      const patternType = tplMatch[2];
-      const expr = tplMatch[3];
-      if (patternType === 'getValue' && !isAllowedGetValueReceiver(receiver)) {
-        continue;
-      }
-      const { lineNumber, lineContent } = getLineInfo(tplMatch.index);
-      dynamicRefs.push({ expression: expr, filePath: relPath, lineNumber, lineContent, patternType: 'dynamic_template_literal' });
-    }
+    dynamicRefs.push(...dynamicReferences);
   }
 
   return { codeFlags, dynamicRefs };
