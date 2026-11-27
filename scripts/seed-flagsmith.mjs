@@ -240,7 +240,7 @@ async function main() {
   }
 
   // Seed Demo Flags (3 active Flagsmith flags; legacy_banner is intentionally omitted to simulate Zombie drift)
-  await ensureFeature({
+  const checkoutFlag = await ensureFeature({
     name: 'checkout_theme',
     type: 'MULTIVARIATE',
     initial_value: 'default',
@@ -286,6 +286,78 @@ async function main() {
     default_enabled: false,
     description: 'Unused config flag in Flagsmith (not referenced in code)',
   });
+
+  // 4b. Seed Segment (enterprise_users: plan == enterprise) + checkout_theme -> bad_contrast override
+  try {
+    const segsData = await apiRequest('GET', `/projects/${project.id}/segments/`);
+    const existingSegments = Array.isArray(segsData) ? segsData : segsData?.results || [];
+    let enterpriseSegment = existingSegments.find((s) => s.name === 'enterprise_users');
+
+    if (!enterpriseSegment) {
+      enterpriseSegment = await apiRequest('POST', `/projects/${project.id}/segments/`, {
+        name: 'enterprise_users',
+        description: 'Enterprise plan users for VariantLens identity & segment simulation',
+        project: project.id,
+        rules: [
+          {
+            type: 'ALL',
+            rules: [
+              {
+                type: 'ANY',
+                conditions: [
+                  { operator: 'EQUAL', property: 'plan', value: 'enterprise' },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      console.log(`  ✓ Created segment "enterprise_users" (plan == enterprise, ID: ${enterpriseSegment.id})`);
+    } else {
+      console.log(`  • Segment "enterprise_users" already exists (ID: ${enterpriseSegment.id})`);
+    }
+
+    // Ensure feature_segment & feature_state override exist for checkout_theme -> bad_contrast
+    const fsData = await apiRequest(
+      'GET',
+      `/environments/${devEnv.api_key}/featurestates/?feature=${checkoutFlag.id}`
+    );
+    const envStates = Array.isArray(fsData) ? fsData : fsData?.results || [];
+    const hasSegmentOverride = envStates.some((st) => st.feature_segment != null);
+
+    if (!hasSegmentOverride) {
+      const featureSegment = await apiRequest('POST', `/features/feature-segments/`, {
+        feature: checkoutFlag.id,
+        segment: enterpriseSegment.id,
+        environment: devEnv.id,
+      });
+
+      const mvOptions = checkoutFlag.multivariate_options || [];
+      const badContrastOption = mvOptions.find((o) => o.string_value === 'bad_contrast');
+
+      await apiRequest('POST', `/environments/${devEnv.api_key}/featurestates/`, {
+        feature: checkoutFlag.id,
+        feature_segment: featureSegment.id,
+        enabled: true,
+        feature_state_value: 'bad_contrast',
+        ...(badContrastOption
+          ? {
+              multivariate_feature_state_values: [
+                {
+                  multivariate_feature_option: badContrastOption.id,
+                  percentage_allocation: 100,
+                },
+              ],
+            }
+          : {}),
+      });
+      console.log(`  ✓ Created segment override: enterprise_users -> checkout_theme = "bad_contrast" (100%)`);
+    } else {
+      console.log(`  • Segment override for "checkout_theme" already exists in ${devEnv.name}`);
+    }
+  } catch (segErr) {
+    console.warn(`  ⚠️ Could not seed enterprise_users segment override: ${segErr.message}`);
+  }
 
   // 5. Write environment key back to .env
   updateDotEnv(ENV_PATH, {

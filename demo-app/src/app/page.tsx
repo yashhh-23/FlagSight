@@ -79,8 +79,8 @@ export default function DemoStorePage() {
       darkModeV1.enabled ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'
     }`}>
       <div className="max-w-4xl mx-auto space-y-6">
-        
-        {/* Interactive Flag Tester Bar (For Demo Video & Verification) */}
+        <main className="space-y-6">
+          {/* Interactive Flag Tester Bar (For Demo Video & Verification) */}
         <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center space-x-2 text-slate-400">
             <Sliders className="h-4 w-4 text-emerald-400" />
@@ -194,10 +194,10 @@ export default function DemoStorePage() {
               </button>
             ) : (
               // Accessible Control Variant A:
-              // White text on Emerald 600 -> High contrast ~4.8:1 (WCAG AA Pass)
+              // White text on Emerald 800 (#065f46) -> High contrast ~7.68:1 (WCAG AAA Pass)
               <button 
                 id="cta-checkout-btn"
-                className="w-full py-3.5 px-6 rounded-xl font-bold text-sm bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/30 transition-all flex items-center justify-center space-x-2"
+                className="w-full py-3.5 px-6 rounded-xl font-bold text-sm bg-emerald-800 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-900/30 transition-all flex items-center justify-center space-x-2"
               >
                 <span>Complete Purchase (Variant A - Accessible Control)</span>
                 <ArrowRight className="h-4 w-4" />
@@ -211,9 +211,12 @@ export default function DemoStorePage() {
             )}
           </div>
         </section>
+        </main>
 
         {/* Feature Flag Audit Footnote */}
-        <footer className="text-center text-xs text-slate-500 pt-4 border-t border-slate-800">
+        <footer className={`text-center text-xs pt-4 border-t border-slate-800 ${
+          darkModeV1.enabled ? 'text-slate-300' : 'text-slate-700'
+        }`}>
           Target App for FlagGuard Studio • Powered by Flagsmith Management & Flags API
         </footer>
       </div>
