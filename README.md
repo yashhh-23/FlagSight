@@ -1,5 +1,10 @@
 # 🛡️ FlagGuard Studio
 
+[![Tests: 71 Passed](https://img.shields.io/badge/tests-71%20passed-brightgreen.svg)](#-comprehensive-testing-guide)
+[![API Tests: 49 Passed](https://img.shields.io/badge/api%20tests-49%20passed-blue.svg)](#1-backend-api--core-tests-49-passing-tests)
+[![Web Tests: 22 Passed](https://img.shields.io/badge/vitest-22%20passed-blueviolet.svg)](#2-frontend-web-dashboard-tests-22-passing-tests)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
+
 > **FlagDrift Guardian + VariantLens**  
 > Built for the **WeMakeDevs Hackathon** (Track 03 — Open Source Track), powered by **[Flagsmith](https://github.com/Flagsmith/flagsmith)**.
 
@@ -12,7 +17,17 @@ Modern development teams leverage feature flags for rapid experimentation, canar
 1. **Zombie & Stale Flag Debt (Post-Rollout)**: Flags linger in the codebase after 100% rollout, cluttering conditional logic, slowing build ASTs, and creating technical debt.
 2. **Broken & Inaccessible Variants (Pre-Rollout)**: Multivariate feature variations (e.g. experimental theme variations, new checkout CTAs) often break WCAG accessibility standards, degrade contrast, or throw uncaught console exceptions before reaching users.
 
-**FlagGuard Studio** unifies **FlagDrift Guardian** and **VariantLens** into a developer tool and GitHub Action. It integrates directly with **Flagsmith's Management API** and **Flags API** as the single source of truth.
+**FlagGuard Studio** unifies **FlagDrift Guardian** (post-rollout debt & governance) and **VariantLens** (pre-rollout accessibility & visual QA) into a developer tool and GitHub Action. It integrates directly with **Flagsmith's Management API**, **Flags API**, **Audit Logs**, **Segments**, and **Webhooks** as the single source of truth.
+
+### Why FlagSight? (vs. Flagsmith Built-in Features)
+
+| Capability | Flagsmith Built-in | FlagSight (Track 3 Add-On) |
+| :--- | :--- | :--- |
+| **Stale Flag Detection** | Age / last-updated timestamp | Multi-env audit logs + **TypeScript AST code reference tracking** |
+| **Dead Code Removal** | Manual code search | **AST-generated `git apply` cleanup patches** (`flagdrift-cleanup.patch`) |
+| **Environment Parity** | Per-environment UI toggle | **Cross-Environment Drift Matrix** (detects forgotten rollouts & prod-only flags) |
+| **Remote Config Safety** | Raw value editor | **AST Type & JSON Drift Checks** (catches `JSON.parse` / `Number()` mismatches pre-deploy) |
+| **Pre-Rollout QA** | Manual previewing | **VariantLens**: Playwright + `axe-core` WCAG & crash audit driven by Flagsmith Identity evaluation |
 
 ---
 
@@ -128,8 +143,8 @@ All behavior in FlagGuard Studio is fully dynamic and configurable via environme
 
 ### 1. Clone & Setup Environment
 ```bash
-git clone https://github.com/flagsight/flagsight.git
-cd flagsight
+git clone https://github.com/yashhh-23/FlagSight.git
+cd FlagSight
 cp .env.example .env
 ```
 
@@ -150,9 +165,9 @@ docker-compose up -d --build
 
 ## 🧪 Comprehensive Testing Guide
 
-FlagGuard Studio includes a complete suite of unit, integration, and frontend tests:
+FlagGuard Studio includes a complete suite of **71 automated tests** across unit, integration, and frontend component suites (**49 API unit/integration tests** + **22 Web/Component Vitest tests**):
 
-### 1. Backend API & Core Tests (27 Passing Tests)
+### 1. Backend API & Core Tests (49 Passing Tests)
 Runs TypeScript compile and executes Node.js native test runner across security, AST scanning, pagination, rate limiting, and unified classification:
 ```bash
 npm run test:api
@@ -164,7 +179,7 @@ Includes:
 - **AST Cleanup Diff Generator**: Verifies unified diff patch syntax compatible with `git apply`.
 - **Concurrency & Rate Limiting**: Enforces Playwright semaphore concurrency and sliding-window rate limits.
 
-### 2. Frontend Web Dashboard Tests (4 Passing Tests)
+### 2. Frontend Web Dashboard Tests (22 Passing Tests)
 Runs Vitest + React Testing Library for the Next.js dashboard:
 ```bash
 npm --workspace=flagguard-web test

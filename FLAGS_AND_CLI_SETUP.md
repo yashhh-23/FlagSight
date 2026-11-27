@@ -113,16 +113,24 @@ flagsmith environment list
 
 ---
 
-## 🎯 Step 6: Create the 4 Demo Flags in Flagsmith
+## 🎯 Step 6: Seed the 4 Demo Flag Scenarios in Flagsmith
 
-To complete the hackathon scenario and test both **FlagDrift** and **VariantLens**, create these 3 flags in the Flagsmith UI under the `Development` environment (the 4th is intentionally omitted):
+### Option A: One-Command Automated Seed (Recommended)
+Once your `FLAGSMITH_ADMIN_TOKEN` is set in `.env`, run:
+```bash
+npm run seed
+```
+This script verifies `@flagsmith/cli` connectivity (when installed), provisions the 3 active Flagsmith demo flags (`checkout_theme`, `dark_mode_v1`, `beta_export`), leaves `legacy_banner` omitted for Zombie detection, and automatically writes `NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY` into `.env`.
 
-| Flag Key | Type | Configuration / Purpose |
+### Option B: Manual Flagsmith UI Setup
+Create the 3 active flags below in the Flagsmith UI under the `Development` environment (the 4th demo scenario, `legacy_banner`, is intentionally omitted to test Zombie flag detection):
+
+| Flag Key | Type | Configuration / Description & Traits |
 | :--- | :--- | :--- |
-| **`checkout_theme`** | **Multivariate** | **Default Value:** `default`<br>**Variant 1 Value:** `bad_contrast` (Weight: 50%)<br>*VariantLens will catch poor contrast on `bad_contrast`!* |
-| **`dark_mode_v1`** | **Standard Boolean** | Enabled (`true`).<br>*FlagDrift will flag this as a **Stale Flag** (active with no recent changes).<br>💡 **Demo Tip:** On a fresh Flagsmith database, flags created today have `0` days elapsed. Open **Settings (⚙️)** in FlagGuard Studio and set **Stale Flag Threshold (Days)** to `0` so fresh demo flags are immediately detected as Stale during live demos!* |
-| **`beta_export`** | **Standard Boolean** | Created in Flagsmith, but NOT used in the demo app code.<br>*FlagDrift will flag this as an **Unused Flag**.* |
-| **`legacy_banner`** | **DO NOT CREATE IN FLAGSMITH** | This flag exists in `demo-app/src/app/page.tsx`, but is missing in Flagsmith.<br>*FlagDrift will flag this as a **Zombie Flag**!* |
+| **`checkout_theme`** | **Multivariate** | **Initial Value:** `default`<br>**Variant 1:** `bad_contrast` (Weight: 50%)<br>**Description:** *Multivariate checkout theme flag tested by VariantLens.*<br>**Traits / Behavior:** Variant A (`default`) passes WCAG AA contrast; Variant B (`bad_contrast`) intentionally fails contrast (~1.3:1). Supports identity trait simulation (e.g. `plan=enterprise`, `beta=true`) and `?__fg_flag=checkout_theme&__fg_val=bad_contrast`. |
+| **`dark_mode_v1`** | **Standard Boolean** | **Default Enabled:** `true` (Enabled in Development)<br>**Description:** *Legacy dark mode toggle for Stale Flag detection demo.*<br>**Traits / Behavior:** 100% active flag; FlagDrift detects this as a **Stale Flag** (active with no recent changes).<br>💡 **Demo Tip:** On a fresh Flagsmith database, flags created today have `0` days elapsed. Open **Settings (⚙️)** in FlagGuard Studio and set **Stale Flag Threshold (Days)** to `0` so fresh demo flags are immediately detected as Stale during live demos! |
+| **`beta_export`** | **Standard Boolean** | **Default Enabled:** `false`<br>**Description:** *Unused config flag in Flagsmith (not referenced in code).*<br>**Traits / Behavior:** Created in Flagsmith, but NOT referenced in `demo-app` code AST. FlagDrift detects this as an **Unused Flag** (candidate for archiving). |
+| **`legacy_banner`** | **DO NOT CREATE IN FLAGSMITH** | **Code Default:** `false`<br>**Description:** *Legacy promotion banner referenced in `demo-app/src/app/page.tsx` AST, but omitted/deleted in Flagsmith.*<br>**Traits / Behavior:** FlagDrift detects this as a **Zombie Flag** and generates an AST unified diff cleanup patch (`flagdrift-cleanup.patch`). Test live via `?__fg_flag=legacy_banner&__fg_val=true`. |
 
 ---
 
