@@ -44,7 +44,7 @@ services:
   # 2. Flagsmith Database Migration Runner
   # ----------------------------------------------------
   migrate-db:
-    image: docker.flagsmith.com/flagsmith/flagsmith:v2.162.0
+    image: docker.flagsmith.com/flagsmith/flagsmith:2.295.2
     command: migrate
     environment: *flagsmith-env
     networks:
@@ -57,7 +57,7 @@ services:
   # 3. Main Flagsmith API & Dashboard
   # ----------------------------------------------------
   flagsmith:
-    image: docker.flagsmith.com/flagsmith/flagsmith:v2.162.0
+    image: docker.flagsmith.com/flagsmith/flagsmith:2.295.2
     restart: unless-stopped
     command: serve
     environment: *flagsmith-env
@@ -80,7 +80,7 @@ services:
   # 4. Flagsmith Task Processor
   # ----------------------------------------------------
   flagsmith-task-processor:
-    image: docker.flagsmith.com/flagsmith/flagsmith:v2.162.0
+    image: docker.flagsmith.com/flagsmith/flagsmith:2.295.2
     restart: unless-stopped
     command: run-task-processor
     environment: *flagsmith-env

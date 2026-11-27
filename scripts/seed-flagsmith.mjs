@@ -15,6 +15,17 @@ import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 
+let formatFlagsmithAuthHeader;
+try {
+  const coreMod = await import('../packages/core/dist/index.js');
+  formatFlagsmithAuthHeader = coreMod.formatFlagsmithAuthHeader;
+} catch {
+  formatFlagsmithAuthHeader = (token) => {
+    const trimmed = String(token || '').trim();
+    return trimmed.startsWith('ser.') ? `Api-Key ${trimmed}` : `Token ${trimmed}`;
+  };
+}
+
 const ROOT_DIR = path.resolve(process.cwd());
 const ENV_PATH = path.join(ROOT_DIR, '.env');
 
@@ -83,7 +94,7 @@ if (!adminToken) {
 }
 
 const headers = {
-  Authorization: `Api-Key ${adminToken}`,
+  Authorization: formatFlagsmithAuthHeader(adminToken),
   'Content-Type': 'application/json',
 };
 
@@ -108,21 +119,33 @@ async function apiRequest(method, endpoint, body) {
   return json;
 }
 
-function tryFlagsmithCliCheck() {
+function getFlagsmithCliBin() {
+  const bin = process.platform === 'win32' ? 'flagsmith.cmd' : 'flagsmith';
   try {
-    const out = execFileSync(
-      process.platform === 'win32' ? 'npx.cmd' : 'npx',
-      ['--no-install', '@flagsmith/cli', '--api-url', apiUrl, '--api-key', adminToken, 'project', 'list'],
-      { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 }
-    );
-    if (out) {
-      console.log('✓ Verified connection via @flagsmith/cli');
-      return true;
-    }
+    execFileSync(bin, ['--version'], {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+      shell: process.platform === 'win32',
+    });
+    return bin;
   } catch {
-    // @flagsmith/cli not installed globally/locally; continue cleanly with Management API
+    return null;
   }
-  return false;
+}
+
+function runFlagsmithCli(cliBin, cliArgs) {
+  return execFileSync(cliBin, cliArgs, {
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 15000,
+    shell: process.platform === 'win32',
+    env: {
+      ...process.env,
+      FLAGSMITH_API_URL: apiUrl,
+      FLAGSMITH_API_KEY: adminToken,
+    },
+  });
 }
 
 async function main() {
@@ -131,7 +154,12 @@ async function main() {
   console.log('====================================================');
   console.log(`📡 Flagsmith API: ${apiUrl}`);
 
-  tryFlagsmithCliCheck();
+  const cliBin = getFlagsmithCliBin();
+  if (cliBin) {
+    console.log(`✓ Found Flagsmith CLI (${cliBin}) — will use CLI for feature provisioning`);
+  } else {
+    console.log('ℹ @flagsmith/cli not found globally; using Flagsmith Management API');
+  }
 
   // 1. Resolve Organisation
   const orgsData = await apiRequest('GET', '/organisations/');
@@ -170,15 +198,44 @@ async function main() {
   const existingFeatures = Array.isArray(featsData) ? featsData : featsData?.results || [];
   const featureByName = new Map(existingFeatures.map((f) => [f.name, f]));
 
-  // Helper to ensure feature exists
+  // Helper to ensure feature exists (prefers @flagsmith/cli when installed, falls back to Management API)
   async function ensureFeature(spec) {
     const existing = featureByName.get(spec.name);
     if (existing) {
       console.log(`  • Flag "${spec.name}" already exists (ID: ${existing.id})`);
       return existing;
     }
+
+    if (cliBin) {
+      try {
+        const cliArgs = [
+          'feature',
+          'create',
+          spec.name,
+          '--project',
+          String(project.id),
+          '--api-url',
+          apiUrl,
+          '--no-input',
+          '--json',
+        ];
+        if (spec.description) cliArgs.push('--description', spec.description);
+        if (spec.default_enabled) cliArgs.push('--enabled');
+        if (spec.initial_value !== undefined) cliArgs.push('--value', String(spec.initial_value));
+        if (Array.isArray(spec.multivariate_options) && spec.multivariate_options.length > 0) {
+          cliArgs.push('--variants', JSON.stringify(spec.multivariate_options));
+        }
+        const out = runFlagsmithCli(cliBin, cliArgs);
+        const created = JSON.parse(out);
+        console.log(`  ✓ Created flag "${spec.name}" via @flagsmith/cli (ID: ${created.id}, type: ${created.type})`);
+        return created;
+      } catch (cliErr) {
+        console.warn(`  ⚠️ @flagsmith/cli create failed for "${spec.name}", falling back to API: ${cliErr.message}`);
+      }
+    }
+
     const created = await apiRequest('POST', `/projects/${project.id}/features/`, spec);
-    console.log(`  ✓ Created flag "${spec.name}" (ID: ${created.id}, type: ${created.type})`);
+    console.log(`  ✓ Created flag "${spec.name}" via Management API (ID: ${created.id}, type: ${created.type})`);
     return created;
   }
 
