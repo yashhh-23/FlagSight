@@ -6,7 +6,7 @@ import { FlagDriftTab } from '@/components/FlagDriftTab';
 import { VariantLensTab, deriveTraitsFromSegmentRules } from '@/components/VariantLensTab';
 import { SettingsDrawer } from '@/components/SettingsDrawer';
 import DashboardPage from '@/app/page';
-import type { DriftScanData, VariantLensScanResult } from '@/types/flagsight';
+import type { DriftScanResult, VariantLensScanResult } from '@flagsight/core';
 
 vi.mock('axios');
 const mockedAxios = vi.mocked(axios, true);
@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 describe('FlagDriftTab', () => {
-  const sampleDrift: DriftScanData = {
+  const sampleDrift: DriftScanResult = {
     summary: {
       totalCodeFlags: 3,
       totalFlagsmithFeatures: 3,
@@ -958,12 +958,7 @@ describe('DashboardPage SSE & Polling Cancellation', () => {
 });
 
 describe('SettingsDrawer', () => {
-  it('isolates draft state: typing does not trigger setters or onSave until applied', () => {
-    const setApiUrl = vi.fn();
-    const setAdminToken = vi.fn();
-    const setBackendUrl = vi.fn();
-    const setTargetAppUrl = vi.fn();
-    const setStaleDaysThreshold = vi.fn();
+  it('isolates draft state: typing does not trigger onSave until applied and does not reset if parent re-syncs while open', () => {
     const onSave = vi.fn();
     const onClose = vi.fn();
 
@@ -972,15 +967,10 @@ describe('SettingsDrawer', () => {
         isOpen={true}
         onClose={onClose}
         apiUrl="http://localhost:8000/api/v1"
-        setApiUrl={setApiUrl}
         adminToken="original-token"
-        setAdminToken={setAdminToken}
         backendUrl="http://localhost:4000"
-        setBackendUrl={setBackendUrl}
         targetAppUrl="http://localhost:3001"
-        setTargetAppUrl={setTargetAppUrl}
         staleDaysThreshold={30}
-        setStaleDaysThreshold={setStaleDaysThreshold}
         onTestConnection={vi.fn()}
         isTesting={false}
         connectionStatus={{ tested: false, valid: false, message: '' }}
@@ -988,35 +978,61 @@ describe('SettingsDrawer', () => {
       />
     );
 
-    const tokenInput = screen.getByLabelText(/Flagsmith Admin \/ Master Token/i);
+    const tokenInput = screen.getByLabelText(/Flagsmith Admin \/ Master Token/i) as HTMLInputElement;
     fireEvent.change(tokenInput, { target: { value: 'new-draft-token' } });
 
-    // Setters must NOT be called on keystroke
-    expect(setAdminToken).not.toHaveBeenCalled();
+    // onSave must NOT be called on keystroke
     expect(onSave).not.toHaveBeenCalled();
 
-    // Cancel discards changes and calls onClose
-    const cancelBtn = screen.getByRole('button', { name: /Cancel/i });
-    fireEvent.click(cancelBtn);
-    expect(onClose).toHaveBeenCalled();
-    expect(setAdminToken).not.toHaveBeenCalled();
-    expect(onSave).not.toHaveBeenCalled();
-
-    // When reopened, draft is re-synced to original props
+    // Re-rendering parent with updated props while drawer is still open must NOT reset draft input
     rerender(
       <SettingsDrawer
         isOpen={true}
         onClose={onClose}
         apiUrl="http://localhost:8000/api/v1"
-        setApiUrl={setApiUrl}
-        adminToken="original-token"
-        setAdminToken={setAdminToken}
+        adminToken="resynced-parent-token"
         backendUrl="http://localhost:4000"
-        setBackendUrl={setBackendUrl}
         targetAppUrl="http://localhost:3001"
-        setTargetAppUrl={setTargetAppUrl}
+        staleDaysThreshold={60}
+        onTestConnection={vi.fn()}
+        isTesting={false}
+        connectionStatus={{ tested: false, valid: false, message: '' }}
+        onSave={onSave}
+      />
+    );
+    expect(tokenInput.value).toBe('new-draft-token');
+
+    // Cancel discards changes and calls onClose
+    const cancelBtn = screen.getByRole('button', { name: /Cancel/i });
+    fireEvent.click(cancelBtn);
+    expect(onClose).toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+
+    // When closed and reopened, draft is re-synced to props
+    rerender(
+      <SettingsDrawer
+        isOpen={false}
+        onClose={onClose}
+        apiUrl="http://localhost:8000/api/v1"
+        adminToken="original-token"
+        backendUrl="http://localhost:4000"
+        targetAppUrl="http://localhost:3001"
         staleDaysThreshold={30}
-        setStaleDaysThreshold={setStaleDaysThreshold}
+        onTestConnection={vi.fn()}
+        isTesting={false}
+        connectionStatus={{ tested: false, valid: false, message: '' }}
+        onSave={onSave}
+      />
+    );
+    rerender(
+      <SettingsDrawer
+        isOpen={true}
+        onClose={onClose}
+        apiUrl="http://localhost:8000/api/v1"
+        adminToken="original-token"
+        backendUrl="http://localhost:4000"
+        targetAppUrl="http://localhost:3001"
+        staleDaysThreshold={30}
         onTestConnection={vi.fn()}
         isTesting={false}
         connectionStatus={{ tested: false, valid: false, message: '' }}
@@ -1034,7 +1050,6 @@ describe('SettingsDrawer', () => {
     const saveBtn = screen.getByRole('button', { name: /Save & Apply Settings/i });
     fireEvent.click(saveBtn);
 
-    expect(setStaleDaysThreshold).toHaveBeenCalledWith(0);
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
         staleDaysThreshold: 0,
@@ -1049,18 +1064,14 @@ describe('SettingsDrawer', () => {
         isOpen={true}
         onClose={onClose}
         apiUrl="http://localhost:8000/api/v1"
-        setApiUrl={vi.fn()}
         adminToken=""
-        setAdminToken={vi.fn()}
         backendUrl="http://localhost:4000"
-        setBackendUrl={vi.fn()}
         targetAppUrl="http://localhost:3001"
-        setTargetAppUrl={vi.fn()}
         staleDaysThreshold={30}
-        setStaleDaysThreshold={vi.fn()}
         onTestConnection={vi.fn()}
         isTesting={false}
         connectionStatus={{ tested: false, valid: false, message: '' }}
+        onSave={vi.fn()}
       />
     );
 

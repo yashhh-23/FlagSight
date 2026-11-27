@@ -16,8 +16,7 @@ import {
   Terminal,
   Image as ImageIcon
 } from 'lucide-react';
-import { getFeatureVariants, buildOverrideUrl } from '@/utils/featureUtils';
-import { ViolationDetail, VariantAuditReport, VariantLensScanResult } from '@/types/flagsight';
+import { ViolationDetail, VariantAuditReport, VariantLensScanResult, getFeatureVariants, buildOverrideUrl } from '@flagsight/core';
 
 export type { ViolationDetail, VariantAuditReport, VariantLensScanResult };
 

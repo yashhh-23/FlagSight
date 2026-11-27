@@ -10,12 +10,13 @@ export default function DemoStorePage() {
     let cancelled = false;
 
     const initFlagsmith = async () => {
-      // Skip live Flagsmith SDK network initialization when running under Playwright or query overrides
+      // Skip live Flagsmith SDK network initialization only when running under VariantLens full bundle simulation or headless auditor
       if (typeof window !== 'undefined') {
         const search = window.location.search;
-        const hasQueryOverride = search.includes('__fg_flag=') || search.includes('__fg_bundle=');
+        const hasBundleOverride = search.includes('__fg_bundle=');
         const hasWindowBundle = Boolean((window as any).__FG_BUNDLE__);
-        if (hasQueryOverride || hasWindowBundle) {
+        const isVariantLensAuditor = typeof navigator !== 'undefined' && navigator.userAgent?.includes('VariantLens');
+        if (hasBundleOverride || hasWindowBundle || isVariantLensAuditor) {
           return;
         }
       }

@@ -162,6 +162,11 @@ services:
       args:
         - NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY=${NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY:-}
         - NEXT_PUBLIC_FLAGSMITH_API_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
+        - PUBLIC_WEB_ORIGIN=${PUBLIC_WEB_ORIGIN:-http://localhost:${FLAGGUARD_WEB_PORT:-3000}}
+        - ALLOWED_FRAME_ANCESTORS=${ALLOWED_FRAME_ANCESTORS:-}
+        - FLAGGUARD_WEB_PORT=${FLAGGUARD_WEB_PORT:-3000}
+        - FLAGSMITH_PORT=${FLAGSMITH_PORT:-8000}
+        - DEMO_APP_PORT=${DEMO_APP_PORT:-3001}
     container_name: flagguard_demo_app
     restart: unless-stopped
     ports:

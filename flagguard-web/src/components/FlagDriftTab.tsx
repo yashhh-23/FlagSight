@@ -16,13 +16,12 @@ import {
   Sparkles,
   Sliders
 } from 'lucide-react';
-import { CodeFlagReference, DriftScanData, ScanHistoryEntry } from '@/types/flagsight';
-import { splitGlobsOutsideBraces } from '@/utils/featureUtils';
+import { CodeFlagReference, DriftScanResult, ScanHistoryEntry, splitGlobsOutsideBraces } from '@flagsight/core';
 
-export type { CodeFlagReference, DriftScanData };
+export type { CodeFlagReference, DriftScanResult };
 
 interface FlagDriftTabProps {
-  data: DriftScanData | null;
+  data: DriftScanResult | null;
   isLoading: boolean;
   onRunScan: (options?: { branch?: string; includeGlobs?: string[]; excludeGlobs?: string[] }) => void;
   targetPath: string;

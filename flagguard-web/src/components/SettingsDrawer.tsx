@@ -15,15 +15,10 @@ interface SettingsDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   apiUrl: string;
-  setApiUrl?: (url: string) => void;
   adminToken: string;
-  setAdminToken?: (token: string) => void;
   backendUrl: string;
-  setBackendUrl?: (url: string) => void;
   targetAppUrl: string;
-  setTargetAppUrl?: (url: string) => void;
   staleDaysThreshold: number;
-  setStaleDaysThreshold?: (days: number) => void;
   onTestConnection: (draftSettings?: { apiUrl: string; adminToken: string; backendUrl: string }) => void;
   isTesting: boolean;
   connectionStatus: {
@@ -39,15 +34,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   isOpen,
   onClose,
   apiUrl,
-  setApiUrl,
   adminToken,
-  setAdminToken,
   backendUrl,
-  setBackendUrl,
   targetAppUrl,
-  setTargetAppUrl,
   staleDaysThreshold,
-  setStaleDaysThreshold,
   onTestConnection,
   isTesting,
   connectionStatus,
@@ -61,6 +51,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [draftTargetAppUrl, setDraftTargetAppUrl] = useState(targetAppUrl);
   const [draftStaleDays, setDraftStaleDays] = useState(String(staleDaysThreshold));
   const drawerRef = useRef<HTMLDivElement>(null);
+  const wasOpenRef = useRef(false);
 
   const parseStaleDays = (raw: string): number => {
     const trimmed = raw.trim();
@@ -70,9 +61,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     return Math.max(0, Math.min(365, parsed));
   };
 
-  // Sync draft state from active props and clear stale test banners whenever drawer opens
+  // Sync draft state from active props and clear stale test banners only when drawer transitions from closed to open
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       setDraftApiUrl(apiUrl);
       setDraftAdminToken(adminToken);
       setDraftBackendUrl(backendUrl);
@@ -80,7 +71,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       setDraftStaleDays(String(staleDaysThreshold));
       onClearConnectionStatus?.();
     }
-  }, [isOpen, apiUrl, adminToken, backendUrl, targetAppUrl, staleDaysThreshold]);
+    wasOpenRef.current = isOpen;
+  }, [isOpen, apiUrl, adminToken, backendUrl, targetAppUrl, staleDaysThreshold, onClearConnectionStatus]);
 
   const handleCancel = () => {
     setDraftApiUrl(apiUrl);
@@ -115,13 +107,6 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       targetAppUrl: draftTargetAppUrl.trim(),
       staleDaysThreshold: clampedDays,
     };
-    // Update parent state and localStorage on save
-    if (setApiUrl) setApiUrl(saved.apiUrl);
-    if (setAdminToken) setAdminToken(saved.adminToken);
-    if (setBackendUrl) setBackendUrl(saved.backendUrl);
-    if (setTargetAppUrl) setTargetAppUrl(saved.targetAppUrl);
-    if (setStaleDaysThreshold) setStaleDaysThreshold(saved.staleDaysThreshold);
-
     onSave(saved);
     onClose();
   };

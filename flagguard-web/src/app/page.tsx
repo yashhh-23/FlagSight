@@ -6,8 +6,7 @@ import { TopBar } from '@/components/TopBar';
 import { SettingsDrawer } from '@/components/SettingsDrawer';
 import { FlagDriftTab } from '@/components/FlagDriftTab';
 import { VariantLensTab, IdentitySimulationPayload } from '@/components/VariantLensTab';
-import { DriftScanData, VariantLensScanResult, ScanHistoryEntry } from '@/types/flagsight';
-import { getFeatureVariants } from '@/utils/featureUtils';
+import { DriftScanResult, VariantLensScanResult, ScanHistoryEntry, getFeatureVariants } from '@flagsight/core';
 import { Sparkles, Server, ExternalLink, Eye, AlertCircle, X } from 'lucide-react';
 
 const DEFAULT_FLAGSMITH_URL = process.env.NEXT_PUBLIC_FLAGSMITH_URL || 'http://localhost:8000/api/v1';
@@ -29,6 +28,153 @@ const getSafeExternalUrl = (rawUrl: string, stripApiV1 = false): string => {
   }
   return '#';
 };
+
+interface SubscribeToJobOptions<T> {
+  backendUrl: string;
+  jobId: string;
+  controller: AbortController;
+  eventSourceRef: React.MutableRefObject<EventSource | null>;
+  jobName: string;
+  onCompleted: (result: T) => void;
+  onVariantResult?: (report: any) => void;
+  onPartialPoll?: (partialReports: any[]) => void;
+  maxPollAttempts?: number;
+}
+
+function subscribeToJob<T>({
+  backendUrl,
+  jobId,
+  controller,
+  eventSourceRef,
+  jobName,
+  onCompleted,
+  onVariantResult,
+  onPartialPoll,
+  maxPollAttempts = 40,
+}: SubscribeToJobOptions<T>): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (controller.signal.aborted) {
+      resolve();
+      return;
+    }
+    const es = new EventSource(`${backendUrl}/api/jobs/${jobId}/stream`);
+    eventSourceRef.current = es;
+
+    const onAbort = () => {
+      es.close();
+      if (eventSourceRef.current === es) {
+        eventSourceRef.current = null;
+      }
+      resolve();
+    };
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+
+    if (onVariantResult) {
+      es.addEventListener('variant_result', (evt: MessageEvent) => {
+        if (controller.signal.aborted) return;
+        try {
+          const payload = JSON.parse(evt.data);
+          if (payload?.report) {
+            onVariantResult(payload.report);
+          }
+        } catch {
+          // Ignore malformed stream frame
+        }
+      });
+    }
+
+    es.addEventListener('completed', (evt: MessageEvent) => {
+      controller.signal.removeEventListener('abort', onAbort);
+      if (controller.signal.aborted) {
+        es.close();
+        resolve();
+        return;
+      }
+      try {
+        const payload = JSON.parse(evt.data);
+        if (payload?.result) {
+          onCompleted(payload.result);
+        }
+      } catch {
+        // Ignore
+      }
+      es.close();
+      eventSourceRef.current = null;
+      resolve();
+    });
+
+    es.addEventListener('failed', (evt: MessageEvent) => {
+      controller.signal.removeEventListener('abort', onAbort);
+      if (controller.signal.aborted) {
+        es.close();
+        resolve();
+        return;
+      }
+      let errMsg = `${jobName} failed`;
+      try {
+        const payload = JSON.parse(evt.data);
+        if (payload?.error) errMsg = payload.error;
+      } catch {
+        // Ignore
+      }
+      es.close();
+      eventSourceRef.current = null;
+      reject(new Error(errMsg));
+    });
+
+    es.onerror = async () => {
+      es.close();
+      eventSourceRef.current = null;
+      for (let attempt = 0; attempt < maxPollAttempts; attempt++) {
+        if (controller.signal.aborted) {
+          resolve();
+          return;
+        }
+        try {
+          const pollRes = await axios.get(`${backendUrl}/api/jobs/${jobId}`, {
+            timeout: 10000,
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) {
+            resolve();
+            return;
+          }
+          if (onPartialPoll && Array.isArray(pollRes.data?.partialReports) && pollRes.data.partialReports.length > 0) {
+            onPartialPoll(pollRes.data.partialReports);
+          }
+          if (pollRes.data?.status === 'completed' && pollRes.data?.result) {
+            onCompleted(pollRes.data.result);
+            controller.signal.removeEventListener('abort', onAbort);
+            resolve();
+            return;
+          }
+          if (pollRes.data?.status === 'failed') {
+            controller.signal.removeEventListener('abort', onAbort);
+            reject(new Error(pollRes.data.error || `${jobName} failed`));
+            return;
+          }
+        } catch (pollErr: any) {
+          if (controller.signal.aborted) {
+            resolve();
+            return;
+          }
+          if (pollErr?.response?.status === 404) {
+            controller.signal.removeEventListener('abort', onAbort);
+            reject(new Error(`Job ${jobId} not found on server (404)`));
+            return;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      controller.signal.removeEventListener('abort', onAbort);
+      if (!controller.signal.aborted) {
+        reject(new Error(`Lost SSE stream connection during ${jobName}`));
+      } else {
+        resolve();
+      }
+    };
+  });
+}
 
 export default function DashboardPage() {
   const [activeTab, setActiveTab] = useState<'drift' | 'lens'>('drift');
@@ -67,7 +213,7 @@ export default function DashboardPage() {
   }>({ tested: false, valid: false, message: '' });
 
   // Tab Data State
-  const [driftData, setDriftData] = useState<DriftScanData | null>(null);
+  const [driftData, setDriftData] = useState<DriftScanResult | null>(null);
   const [isDriftLoading, setIsDriftLoading] = useState(false);
   const [driftError, setDriftError] = useState<string | null>(null);
   const [driftTargetPath, setDriftTargetPath] = useState('');
@@ -482,108 +628,14 @@ export default function DashboardPage() {
       if (controller.signal.aborted) return;
       const { jobId } = enqueueRes.data;
 
-      await new Promise<void>((resolve, reject) => {
-        if (controller.signal.aborted) {
-          resolve();
-          return;
-        }
-        const es = new EventSource(`${backendUrl}/api/jobs/${jobId}/stream`);
-        driftEventSourceRef.current = es;
-
-        const onAbort = () => {
-          es.close();
-          if (driftEventSourceRef.current === es) {
-            driftEventSourceRef.current = null;
-          }
-          resolve();
-        };
-        controller.signal.addEventListener('abort', onAbort, { once: true });
-
-        es.addEventListener('completed', (evt: MessageEvent) => {
-          controller.signal.removeEventListener('abort', onAbort);
-          if (controller.signal.aborted) {
-            es.close();
-            resolve();
-            return;
-          }
-          try {
-            const payload = JSON.parse(evt.data);
-            if (payload?.result) setDriftData(payload.result);
-          } catch {
-            // Ignore
-          }
-          es.close();
-          driftEventSourceRef.current = null;
-          resolve();
-        });
-
-        es.addEventListener('failed', (evt: MessageEvent) => {
-          controller.signal.removeEventListener('abort', onAbort);
-          if (controller.signal.aborted) {
-            es.close();
-            resolve();
-            return;
-          }
-          let errMsg = 'Drift scan failed';
-          try {
-            const payload = JSON.parse(evt.data);
-            if (payload?.error) errMsg = payload.error;
-          } catch {
-            // Ignore
-          }
-          es.close();
-          driftEventSourceRef.current = null;
-          reject(new Error(errMsg));
-        });
-
-        es.onerror = async () => {
-          es.close();
-          driftEventSourceRef.current = null;
-          for (let attempt = 0; attempt < 35; attempt++) {
-            if (controller.signal.aborted) {
-              resolve();
-              return;
-            }
-            try {
-              const pollRes = await axios.get(`${backendUrl}/api/jobs/${jobId}`, {
-                timeout: 10000,
-                signal: controller.signal,
-              });
-              if (controller.signal.aborted) {
-                resolve();
-                return;
-              }
-              if (pollRes.data?.status === 'completed' && pollRes.data?.result) {
-                setDriftData(pollRes.data.result);
-                controller.signal.removeEventListener('abort', onAbort);
-                resolve();
-                return;
-              }
-              if (pollRes.data?.status === 'failed') {
-                controller.signal.removeEventListener('abort', onAbort);
-                reject(new Error(pollRes.data.error || 'Drift scan failed'));
-                return;
-              }
-            } catch (pollErr: any) {
-              if (controller.signal.aborted) {
-                resolve();
-                return;
-              }
-              if (pollErr?.response?.status === 404) {
-                controller.signal.removeEventListener('abort', onAbort);
-                reject(new Error(`Job ${jobId} not found on server (404)`));
-                return;
-              }
-            }
-            await new Promise((r) => setTimeout(r, 2000));
-          }
-          controller.signal.removeEventListener('abort', onAbort);
-          if (!controller.signal.aborted) {
-            reject(new Error('Lost SSE stream connection during Drift scan'));
-          } else {
-            resolve();
-          }
-        };
+      await subscribeToJob<DriftScanResult>({
+        backendUrl,
+        jobId,
+        controller,
+        eventSourceRef: driftEventSourceRef,
+        jobName: 'Drift scan',
+        onCompleted: (result) => setDriftData(result),
+        maxPollAttempts: 35,
       });
 
       if (!controller.signal.aborted) {
@@ -650,140 +702,34 @@ export default function DashboardPage() {
 
       const { jobId } = enqueueRes.data;
 
-      await new Promise<void>((resolve, reject) => {
-        if (controller.signal.aborted) {
-          resolve();
-          return;
-        }
-        const es = new EventSource(`${backendUrl}/api/jobs/${jobId}/stream`);
-        lensEventSourceRef.current = es;
-        const streamedReports: VariantLensScanResult['reports'] = [];
-
-        const onAbort = () => {
-          es.close();
-          if (lensEventSourceRef.current === es) {
-            lensEventSourceRef.current = null;
-          }
-          resolve();
-        };
-        controller.signal.addEventListener('abort', onAbort, { once: true });
-
-        es.addEventListener('variant_result', (evt: MessageEvent) => {
-          if (controller.signal.aborted) return;
-          try {
-            const payload = JSON.parse(evt.data);
-            if (payload?.report) {
-              streamedReports.push(payload.report);
-              setLensResults({
-                featureKey: selectedFeature,
-                targetUrl: targetAppUrl,
-                timestamp: new Date().toISOString(),
-                reports: [...streamedReports],
-                isSimulationResult: Boolean(identitySimulation),
-              });
-            }
-          } catch {
-            // Ignore malformed stream frame
-          }
-        });
-
-        es.addEventListener('completed', (evt: MessageEvent) => {
-          controller.signal.removeEventListener('abort', onAbort);
-          if (controller.signal.aborted) {
-            es.close();
-            resolve();
-            return;
-          }
-          try {
-            const payload = JSON.parse(evt.data);
-            if (payload?.result) {
-              setLensResults(payload.result);
-            }
-          } catch {
-            // Ignore
-          }
-          es.close();
-          lensEventSourceRef.current = null;
-          resolve();
-        });
-
-        es.addEventListener('failed', (evt: MessageEvent) => {
-          controller.signal.removeEventListener('abort', onAbort);
-          if (controller.signal.aborted) {
-            es.close();
-            resolve();
-            return;
-          }
-          let errMsg = 'VariantLens scan failed';
-          try {
-            const payload = JSON.parse(evt.data);
-            if (payload?.error) errMsg = payload.error;
-          } catch {
-            // Ignore
-          }
-          es.close();
-          lensEventSourceRef.current = null;
-          reject(new Error(errMsg));
-        });
-
-        es.onerror = async () => {
-          es.close();
-          lensEventSourceRef.current = null;
-          // Loop polling while job is still running/queued
-          for (let attempt = 0; attempt < 45; attempt++) {
-            if (controller.signal.aborted) {
-              resolve();
-              return;
-            }
-            try {
-              const pollRes = await axios.get(`${backendUrl}/api/jobs/${jobId}`, {
-                timeout: 10000,
-                signal: controller.signal,
-              });
-              if (controller.signal.aborted) {
-                resolve();
-                return;
-              }
-              if (Array.isArray(pollRes.data?.partialReports) && pollRes.data.partialReports.length > 0) {
-                setLensResults({
-                  featureKey: selectedFeature,
-                  targetUrl: targetAppUrl,
-                  timestamp: new Date().toISOString(),
-                  reports: pollRes.data.partialReports,
-                  isSimulationResult: Boolean(identitySimulation),
-                });
-              }
-              if (pollRes.data?.status === 'completed' && pollRes.data?.result) {
-                setLensResults(pollRes.data.result);
-                controller.signal.removeEventListener('abort', onAbort);
-                resolve();
-                return;
-              }
-              if (pollRes.data?.status === 'failed') {
-                controller.signal.removeEventListener('abort', onAbort);
-                reject(new Error(pollRes.data.error || 'VariantLens scan failed'));
-                return;
-              }
-            } catch (pollErr: any) {
-              if (controller.signal.aborted) {
-                resolve();
-                return;
-              }
-              if (pollErr?.response?.status === 404) {
-                controller.signal.removeEventListener('abort', onAbort);
-                reject(new Error(`Job ${jobId} not found on server (404)`));
-                return;
-              }
-            }
-            await new Promise((r) => setTimeout(r, 2000));
-          }
-          controller.signal.removeEventListener('abort', onAbort);
-          if (!controller.signal.aborted) {
-            reject(new Error('Lost SSE stream connection during VariantLens audit'));
-          } else {
-            resolve();
-          }
-        };
+      const streamedReports: VariantLensScanResult['reports'] = [];
+      await subscribeToJob<VariantLensScanResult>({
+        backendUrl,
+        jobId,
+        controller,
+        eventSourceRef: lensEventSourceRef,
+        jobName: 'VariantLens scan',
+        onVariantResult: (report) => {
+          streamedReports.push(report);
+          setLensResults({
+            featureKey: selectedFeature,
+            targetUrl: targetAppUrl,
+            timestamp: new Date().toISOString(),
+            reports: [...streamedReports],
+            isSimulationResult: Boolean(identitySimulation),
+          });
+        },
+        onPartialPoll: (partialReports) => {
+          setLensResults({
+            featureKey: selectedFeature,
+            targetUrl: targetAppUrl,
+            timestamp: new Date().toISOString(),
+            reports: partialReports,
+            isSimulationResult: Boolean(identitySimulation),
+          });
+        },
+        onCompleted: (result) => setLensResults(result),
+        maxPollAttempts: 45,
       });
 
       if (!controller.signal.aborted) {
@@ -970,15 +916,10 @@ export default function DashboardPage() {
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         apiUrl={apiUrl}
-        setApiUrl={setApiUrl}
         adminToken={adminToken}
-        setAdminToken={setAdminToken}
         backendUrl={backendUrl}
-        setBackendUrl={setBackendUrl}
         targetAppUrl={targetAppUrl}
-        setTargetAppUrl={setTargetAppUrl}
         staleDaysThreshold={staleDaysThreshold}
-        setStaleDaysThreshold={setStaleDaysThreshold}
         onTestConnection={handleTestConnection}
         isTesting={isTestingConnection}
         connectionStatus={connectionStatus}
