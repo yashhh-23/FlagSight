@@ -22,7 +22,7 @@ import {
   generateCleanupSnippet,
   validateRemoteConfigValue,
 } from '@flagsight/core';
-import { LanguageScanner } from './scanners/types';
+import { LanguageScanner, ScannerCustomConfig } from './scanners/types';
 import { TsAstScanner } from './scanners/tsAstScanner';
 import { RegexScanner } from './scanners/regexScanner';
 import { generateAstCleanupPatch } from './scanners/astCleanup';
@@ -39,6 +39,8 @@ export interface DriftScanOptions {
   staleDaysThreshold?: number;
   includeGlobs?: string[];
   excludeGlobs?: string[];
+  customFlagMethods?: string[];
+  customFlagReceivers?: string[];
 }
 
 export class DriftScannerService {
@@ -63,7 +65,14 @@ export class DriftScannerService {
       staleDaysThreshold = 30,
       includeGlobs = ['**/*.{ts,tsx,js,jsx,py,vue,svelte}'],
       excludeGlobs,
+      customFlagMethods,
+      customFlagReceivers,
     } = options;
+    const hasCustomIncludeGlobs = Boolean(options.includeGlobs && options.includeGlobs.length > 0);
+    const scannerCustomConfig: ScannerCustomConfig | undefined =
+      customFlagMethods || customFlagReceivers
+        ? { customFlagMethods, customFlagReceivers }
+        : undefined;
 
     // 1. Resolve target repository scanning path (supports local path and remote Git/GitHub/GitLab URLs)
     const { scanRoot, isTemporary } = await this.resolveScanPath(options.repoPathOrUrl, options.branch);
@@ -83,7 +92,10 @@ export class DriftScannerService {
     if (isFlagSightRepo) {
       baseExcludes.push('**/flagguard-api/**', '**/flagguard-web/**', '**/scripts/**');
     }
-    const effectiveExcludeGlobs = excludeGlobs || baseExcludes;
+    const effectiveExcludeGlobs =
+      excludeGlobs && excludeGlobs.length > 0
+        ? Array.from(new Set([...baseExcludes, ...excludeGlobs]))
+        : baseExcludes;
 
     try {
       // 2. Fetch live Flagsmith Management API features, tags, audit logs, environments & live states
@@ -172,7 +184,9 @@ export class DriftScannerService {
       const { references, dynamicReferences, scannedFilesCount } = await this.scanCodebase(
         scanRoot,
         includeGlobs,
-        effectiveExcludeGlobs
+        effectiveExcludeGlobs,
+        scannerCustomConfig,
+        hasCustomIncludeGlobs
       );
 
       // Group references by flagKey
@@ -359,7 +373,11 @@ export class DriftScannerService {
     targetPath?: string,
     explicitBranch?: string
   ): Promise<{ scanRoot: string; isTemporary: boolean }> {
-    const defaultRoot = fs.existsSync('/repo') ? '/repo' : process.cwd();
+    const defaultRoot = config.scanRootDir
+      ? path.resolve(config.scanRootDir)
+      : fs.existsSync('/repo')
+      ? '/repo'
+      : process.cwd();
     if (!targetPath || targetPath.trim() === '' || targetPath === '.') {
       return { scanRoot: defaultRoot, isTemporary: false };
     }
@@ -431,7 +449,9 @@ export class DriftScannerService {
   private async scanCodebase(
     rootDir: string,
     includeGlobs: string[],
-    excludeGlobs: string[]
+    excludeGlobs: string[],
+    scannerCustomConfig?: ScannerCustomConfig,
+    hasCustomIncludeGlobs = false
   ): Promise<{
     references: CodeFlagReference[];
     dynamicReferences: DynamicReference[];
@@ -452,7 +472,13 @@ export class DriftScannerService {
       }
     }
 
-    const scanners: LanguageScanner[] = [new TsAstScanner(), new RegexScanner()];
+    const tsScanner = new TsAstScanner();
+    const regexScanner = new RegexScanner();
+    const scanners: LanguageScanner[] = [tsScanner, regexScanner];
+    const binaryExts = new Set([
+      '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.zip', '.tar', '.gz',
+      '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mp3', '.exe', '.dll', '.so', '.bin', '.lock',
+    ]);
 
     // Discover files
     const entries = await fg(includeGlobs, {
@@ -473,7 +499,11 @@ export class DriftScannerService {
         continue;
       }
 
-      const scanner = scanners.find((s) => s.supports(absolutePath));
+      const ext = path.extname(absolutePath).toLowerCase();
+      let scanner = scanners.find((s) => s.supports(absolutePath));
+      if (!scanner && hasCustomIncludeGlobs && !binaryExts.has(ext)) {
+        scanner = regexScanner;
+      }
       if (!scanner) {
         continue;
       }
@@ -489,7 +519,8 @@ export class DriftScannerService {
       const { references: fileRefs, dynamicReferences: fileDynRefs } = scanner.scan(
         absolutePath,
         relativePath,
-        rawContent
+        rawContent,
+        scannerCustomConfig
       );
       references.push(...fileRefs);
       dynamicReferences.push(...fileDynRefs);

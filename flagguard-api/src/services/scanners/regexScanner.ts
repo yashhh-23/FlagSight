@@ -1,5 +1,20 @@
 import { CodeFlagReference, DynamicReference } from '../../types/flagsight';
-import { LanguageScanner, ScannerOutput } from './types';
+import { config } from '../../config';
+import { LanguageScanner, ScannerCustomConfig, ScannerOutput } from './types';
+
+const DEFAULT_REGEX_METHODS = [
+  'hasFeature',
+  'getValue',
+  'getFeatureState',
+  'isFeatureEnabled',
+  'is_feature_enabled',
+  'get_feature_value',
+  'useFlagsmithOverride',
+];
+
+const DEFAULT_REGEX_RECEIVERS = ['flagsmith', 'flagsmithclient', 'flags', 'fg'];
+
+const escapeRegexLiteral = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export class RegexScanner implements LanguageScanner {
   readonly name = 'Python/Vue/Svelte Pattern Scanner';
@@ -10,7 +25,12 @@ export class RegexScanner implements LanguageScanner {
     return idx >= 0 && this.exts.has(filePath.slice(idx).toLowerCase());
   }
 
-  scan(filePath: string, relativePath: string, rawContent: string): ScannerOutput {
+  scan(
+    filePath: string,
+    relativePath: string,
+    rawContent: string,
+    customConfig?: ScannerCustomConfig
+  ): ScannerOutput {
     const references: CodeFlagReference[] = [];
     const dynamicReferences: DynamicReference[] = [];
 
@@ -55,13 +75,26 @@ export class RegexScanner implements LanguageScanner {
       });
     }
 
+    const allowedReceivers = new Set([
+      ...DEFAULT_REGEX_RECEIVERS,
+      ...config.customFlagReceivers,
+      ...(customConfig?.customFlagReceivers || []).map((r) => r.trim().toLowerCase()).filter(Boolean),
+    ]);
+
     const isAllowedGetValueReceiver = (receiver?: string) => {
       if (!receiver) return true;
       const r = receiver.toLowerCase();
-      return r === 'flagsmith' || r === 'flagsmithclient' || r === 'flags' || r === 'fg' || r.includes('flagsmith');
+      return allowedReceivers.has(r) || r.includes('flagsmith');
     };
 
-    const literalPatterns = [
+    const customMethods = Array.from(
+      new Set([
+        ...config.customFlagMethods,
+        ...(customConfig?.customFlagMethods || []),
+      ].map((m) => m.trim()).filter((m) => m && !DEFAULT_REGEX_METHODS.includes(m)))
+    );
+
+    const literalPatterns: Array<{ regex: RegExp; type: string; checkReceiver?: boolean }> = [
       { regex: /(?:flagsmith\.)?hasFeature\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'hasFeature' },
       { regex: /(?<!\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\(\))?)\.)?getValue\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'getValue', checkReceiver: true },
       { regex: /(?:flagsmith\.)?getFeatureState\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'getFeatureState' },
@@ -69,7 +102,13 @@ export class RegexScanner implements LanguageScanner {
       { regex: /(?:flagsmith\.)?is_feature_enabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'is_feature_enabled' },
       { regex: /(?:flagsmith\.)?get_feature_value\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'get_feature_value' },
       { regex: /useFlagsmithOverride\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'useFlagsmithOverride' },
+      ...customMethods.map((method) => ({
+        regex: new RegExp(`(?:[a-zA-Z_$][a-zA-Z0-9_$]*(?:\\(\\))?\\.)?${escapeRegexLiteral(method)}\\(\\s*['"\`]([a-zA-Z0-9_\\-:]+)['"\`]\\s*[,)]`, 'g'),
+        type: method,
+      })),
     ];
+
+    const allMethodsAlt = [...DEFAULT_REGEX_METHODS, ...customMethods].map(escapeRegexLiteral).join('|');
 
     for (const { regex, type, checkReceiver } of literalPatterns as any[]) {
       regex.lastIndex = 0;
@@ -120,7 +159,10 @@ export class RegexScanner implements LanguageScanner {
       }
     }
 
-    const dynamicPattern = /(?<!(?:function\s+|def\s+|class\s+|\.))(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\(\))?)\.)?(hasFeature|getValue|getFeatureState|isFeatureEnabled|is_feature_enabled|get_feature_value|useFlagsmithOverride)\(\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)\s*[,)]/g;
+    const dynamicPattern = new RegExp(
+      `(?<!(?:function\\s+|def\\s+|class\\s+|\\.))(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\\(\\))?)\\.)?(${allMethodsAlt})\\(\\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)\\s*[,)]`,
+      'g'
+    );
     let dynMatch: RegExpExecArray | null;
     while ((dynMatch = dynamicPattern.exec(cleanedContent)) !== null) {
       const receiver = dynMatch[1];
@@ -141,7 +183,10 @@ export class RegexScanner implements LanguageScanner {
       }
     }
 
-    const templateInterpolatedPattern = /(?:flagsmith\.)?(?:hasFeature|getValue|getFeatureState|isFeatureEnabled|is_feature_enabled|get_feature_value|useFlagsmithOverride)\(\s*(`[^`]*\$\{[^}]+\}[^`]*`)/g;
+    const templateInterpolatedPattern = new RegExp(
+      `(?:flagsmith\\.)?(?:${allMethodsAlt})\\(\\s*(\`[^\`]*\\$\\{[^}]+\\}[^\`]*\`)`,
+      'g'
+    );
     let tplMatch: RegExpExecArray | null;
     while ((tplMatch = templateInterpolatedPattern.exec(cleanedContent)) !== null) {
       const { lineNumber, lineContent } = getLineInfo(tplMatch.index);

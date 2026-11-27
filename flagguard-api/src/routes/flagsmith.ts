@@ -1,5 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { FlagsmithClientService } from '../services/flagsmithClient';
+import { config } from '../config';
 
 const router = Router();
 
@@ -128,7 +129,10 @@ router.post('/projects/:id/features/:featureId/tags', async (req: Request, res: 
 router.post('/environments/:key/identities', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const client = getClient(req);
-    const identifier = typeof req.body?.identifier === 'string' ? req.body.identifier : 'flagsight-simulator';
+    const identifier =
+      typeof req.body?.identifier === 'string' && req.body.identifier.trim()
+        ? req.body.identifier
+        : config.defaultSimulationIdentifier;
     const traits = Array.isArray(req.body?.traits) ? req.body.traits : [];
     const evaluated = await client.evaluateIdentity(req.params.key, identifier, traits);
     res.json(evaluated);

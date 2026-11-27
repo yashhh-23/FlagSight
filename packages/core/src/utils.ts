@@ -223,7 +223,7 @@ export function classifyFlags(options: ClassifyFlagsOptions): ClassifyFlagsResul
     liveStateMap,
     staleDaysThreshold = 30,
     publicBaseUrl = '',
-    projectId = 1,
+    projectId,
     environmentKey = '',
   } = options;
 
@@ -248,9 +248,10 @@ export function classifyFlags(options: ClassifyFlagsOptions): ClassifyFlagsResul
   // 2. Detect Stale, Unused, and Healthy flags from Flagsmith features
   for (const [featureName, feature] of featureMap.entries()) {
     const occurrences = codeFlags.get(featureName) || [];
-    const deepLinkUrl = publicBaseUrl
-      ? `${publicBaseUrl}/project/${projectId}/environment/${environmentKey || 'default'}/features?feature=${feature.id}`
-      : '';
+    const deepLinkUrl =
+      publicBaseUrl && projectId !== undefined && projectId !== null && String(projectId).trim() !== ''
+        ? `${publicBaseUrl}/project/${projectId}/environment/${environmentKey || 'default'}/features?feature=${feature.id}`
+        : '';
     const tags = feature.resolvedTagLabels || [];
     const isProtected = isProtectedTagList(tags, options.protectedTags);
 
@@ -422,4 +423,125 @@ export function loadGitignorePatterns(
     return [];
   }
 }
+
+/**
+ * Split comma-, semicolon-, or newline-delimited glob patterns without splitting inside `{...}` braces.
+ */
+export function splitGlobsOutsideBraces(raw: string): string[] {
+  if (!raw || typeof raw !== 'string') return [];
+  const results: string[] = [];
+  let current = '';
+  let braceDepth = 0;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '{') {
+      braceDepth++;
+      current += ch;
+    } else if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+      current += ch;
+    } else if ((ch === ',' || ch === ';' || ch === '\n' || ch === '\r') && braceDepth === 0) {
+      const trimmed = current.trim();
+      if (trimmed) results.push(trimmed);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  const tail = current.trim();
+  if (tail) results.push(tail);
+  return results;
+}
+
+function expandGlobBraces(pattern: string, depth = 0): string[] {
+  if (depth > 5) return [pattern];
+  const open = pattern.indexOf('{');
+  if (open === -1) return [pattern];
+
+  let braceCount = 0;
+  let close = -1;
+  for (let i = open; i < pattern.length; i++) {
+    if (pattern[i] === '{') braceCount++;
+    else if (pattern[i] === '}') {
+      braceCount--;
+      if (braceCount === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close === -1) return [pattern];
+
+  const prefix = pattern.slice(0, open);
+  const body = pattern.slice(open + 1, close);
+  const suffix = pattern.slice(close + 1);
+
+  const alternatives: string[] = [];
+  let cur = '';
+  let nested = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === '{') nested++;
+    else if (c === '}') nested = Math.max(0, nested - 1);
+    if (c === ',' && nested === 0) {
+      alternatives.push(cur);
+      cur = '';
+    } else {
+      cur += c;
+    }
+  }
+  alternatives.push(cur);
+
+  const out: string[] = [];
+  for (const alt of alternatives) {
+    for (const expandedSuffix of expandGlobBraces(suffix, depth + 1)) {
+      out.push(`${prefix}${alt}${expandedSuffix}`);
+      if (out.length >= 128) return out;
+    }
+  }
+  return out;
+}
+
+/**
+ * Match a normalized relative file path against a glob pattern (supports `**`, `*`, `?`, and `{a,b}` braces).
+ */
+export function matchesGlob(relPath: string, pattern: string): boolean {
+  const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const trimmedPattern = pattern.trim();
+  if (!normalized || !trimmedPattern) return false;
+
+  const expanded = expandGlobBraces(trimmedPattern);
+  for (const rawBranch of expanded) {
+    let p = rawBranch.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+    if (!p) continue;
+    if (p.endsWith('/')) {
+      p = `${p}**`;
+    }
+
+    const reBody = p
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*\*\//g, '\0GLOBSTAR_SLASH\0')
+      .replace(/\/\*\*/g, '\0SLASH_GLOBSTAR\0')
+      .replace(/\*\*/g, '\0GLOBSTAR\0')
+      .replace(/\*/g, '[^/]*')
+      .replace(/\?/g, '[^/]')
+      .replace(/\0GLOBSTAR_SLASH\0/g, '(?:.*/)?')
+      .replace(/\0SLASH_GLOBSTAR\0/g, '(?:/.*)?')
+      .replace(/\0GLOBSTAR\0/g, '.*');
+
+    try {
+      const regex = p.includes('/')
+        ? new RegExp(`^${reBody}$`)
+        : new RegExp(`(?:^|/)${reBody}$`);
+      if (regex.test(normalized)) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed pattern safely
+    }
+  }
+  return false;
+}
+
 

@@ -347,3 +347,31 @@ test('CORS allowlist allows localhost origins and blocks disallowed external ori
   assert.equal(disallowedRes.headers['access-control-allow-origin'], undefined);
 });
 
+test('GET /api/health exposes protectedTags and defaultSimulationIdentifier', async () => {
+  const res = await invokeApp('GET', '/api/health');
+  assert.equal(res.status, 200);
+  const body = res.json();
+  assert.equal(Array.isArray(body.config?.protectedTags), true);
+  assert.deepEqual(body.config.protectedTags, config.protectedTags);
+  assert.equal(body.config?.defaultSimulationIdentifier, config.defaultSimulationIdentifier);
+});
+
+test('POST /api/flagsmith/environments/:key/identities uses config.defaultSimulationIdentifier when omitted', async (t) => {
+  let capturedIdentifier = '';
+  t.mock.method(
+    FlagsmithClientService.prototype,
+    'evaluateIdentity',
+    async (_envKey: string, identifier: string, traits: any[]) => {
+      capturedIdentifier = identifier;
+      return { flags: [], traits };
+    }
+  );
+
+  const res = await invokeApp('POST', '/api/flagsmith/environments/env-key/identities', {
+    traits: [{ key: 'plan', value: 'pro' }],
+  });
+  assert.equal(res.status, 200);
+  assert.equal(capturedIdentifier, config.defaultSimulationIdentifier);
+});
+
+

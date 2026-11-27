@@ -13,6 +13,8 @@ import {
   calculateHealthScore,
   classifyFlags,
   matchesGitignore,
+  matchesGlob,
+  splitGlobsOutsideBraces,
   validateRemoteConfigValue,
 } from '@flagsight/core';
 import { TsAstScanner } from '../src/services/scanners/tsAstScanner';
@@ -1022,5 +1024,125 @@ test('matchesGitignore handles brackets in paths and directory-only patterns', (
   assert.equal(matchesGitignore('docs/sub/file.ts', ['docs/'], false), true);
   assert.equal(matchesGitignore('other/docs', ['docs/'], false), false);
 });
+
+test('splitGlobsOutsideBraces and matchesGlob preserve brace expansions and glob semantics', () => {
+  assert.deepEqual(splitGlobsOutsideBraces('src/**/*.{ts,tsx}, app/**/*.ts; *.py\nlib/**'), [
+    'src/**/*.{ts,tsx}',
+    'app/**/*.ts',
+    '*.py',
+    'lib/**',
+  ]);
+
+  assert.equal(matchesGlob('src/components/Button.tsx', 'src/**/*.{ts,tsx}'), true);
+  assert.equal(matchesGlob('src/styles/app.css', 'src/**/*.{ts,tsx}'), false);
+  assert.equal(matchesGlob('dist/bundle.js', 'dist/**'), true);
+  assert.equal(matchesGlob('tests/unit/foo.test.ts', '**/*.test.*'), true);
+  assert.equal(matchesGlob('tests/unit/foo.test.ts', '*.test.*'), true);
+});
+
+test('TsAstScanner and RegexScanner honor customFlagMethods and customFlagReceivers', () => {
+  const astScanner = new TsAstScanner();
+  const tsCode = `
+    featureHub.getValue('alias_flag');
+    evaluateCustomFlag('custom_ts_flag');
+    unrelatedForm.getValue('ignored_field');
+  `;
+  const tsOut = astScanner.scan('custom.ts', 'custom.ts', tsCode, {
+    customFlagMethods: ['evaluateCustomFlag'],
+    customFlagReceivers: ['featureHub'],
+  });
+  assert.deepEqual(
+    tsOut.references.map((r) => r.flagKey),
+    ['alias_flag', 'custom_ts_flag']
+  );
+
+  const regexScanner = new RegexScanner();
+  const pyCode = `
+val = featureHub.getValue("py_alias_flag")
+c = evaluateCustomFlag("custom_py_flag")
+ignored = otherObj.getValue("not_a_flag")
+  `;
+  const pyOut = regexScanner.scan('custom.py', 'custom.py', pyCode, {
+    customFlagMethods: ['evaluateCustomFlag'],
+    customFlagReceivers: ['featureHub'],
+  });
+  assert.deepEqual(
+    pyOut.references.map((r) => r.flagKey),
+    ['py_alias_flag', 'custom_py_flag']
+  );
+});
+
+test('DriftScannerService merges custom excludeGlobs with default excludes (keeping node_modules excluded)', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(process.cwd(), '.tmp-merge-excl-'));
+  try {
+    fs.mkdirSync(path.join(tempRoot, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(tempRoot, 'node_modules', 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(tempRoot, 'src', 'app.ts'), "flagsmith.hasFeature('real_src_flag');");
+    fs.writeFileSync(path.join(tempRoot, 'src', 'app.test.ts'), "flagsmith.hasFeature('ignored_test_flag');");
+    fs.writeFileSync(path.join(tempRoot, 'node_modules', 'pkg', 'index.js'), "flagsmith.hasFeature('dep_flag');");
+
+    const scanner = new DriftScannerService('http://localhost:8000/api/v1', 'tok');
+    const mockClient: any = {
+      getFeatures: async () => [],
+      getProjectTags: async () => [],
+      getProjectAuditLogs: async () => [],
+      getEnvironments: async () => [],
+      getLiveFlags: async () => [],
+    };
+    (scanner as any).flagsmithClient = mockClient;
+
+    const result = await scanner.runScan({
+      projectId: 1,
+      repoPathOrUrl: tempRoot,
+      excludeGlobs: ['**/*.test.ts'],
+    });
+
+    const zombieKeys = result.zombies.map((z) => z.flagKey);
+    assert.deepEqual(zombieKeys, ['real_src_flag']);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('scripts/core/driftEngine scanDirectory bypasses validExts when includeGlobs is set and resolveProjectId auto-resolves', async () => {
+  const modPath = pathToFileURL(path.resolve(__dirname, '../../../scripts/core/driftEngine.mjs')).href;
+  const dynamicImport = new Function('spec', 'return import(spec)');
+  const { scanDirectory, resolveProjectId } = await dynamicImport(modPath);
+
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-ci-ext-'));
+  try {
+    fs.writeFileSync(path.join(tempRoot, 'main.go'), 'flagsmith.hasFeature("go_flag")');
+    fs.writeFileSync(path.join(tempRoot, 'app.ts'), 'flagsmith.hasFeature("ts_flag")');
+
+    const defaultFiles = scanDirectory(tempRoot);
+    assert.deepEqual(
+      defaultFiles.map((f: string) => path.basename(f)),
+      ['app.ts']
+    );
+
+    const customFiles = scanDirectory(tempRoot, [], tempRoot, null, null, { includeGlobs: ['**/*.go'] });
+    const names = customFiles.map((f: string) => path.basename(f)).sort();
+    assert.deepEqual(names, ['app.ts', 'main.go']);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({
+    ok: true,
+    json: async () => ({ results: [{ id: 42, name: 'Auto Resolved' }], next: null }),
+  })) as any;
+  try {
+    const resolved = await resolveProjectId({
+      apiUrl: 'https://api.example.com/api/v1',
+      adminToken: 'tok',
+      projectId: '',
+    });
+    assert.equal(resolved, '42');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 
 

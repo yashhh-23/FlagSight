@@ -1,8 +1,9 @@
 import ts from 'typescript';
 import { CodeFlagReference, DynamicReference } from '../../types/flagsight';
-import { LanguageScanner, ScannerOutput } from './types';
+import { config } from '../../config';
+import { LanguageScanner, ScannerCustomConfig, ScannerOutput } from './types';
 
-const SDK_METHODS = new Set([
+const DEFAULT_SDK_METHODS = [
   'hasFeature',
   'getValue',
   'getFeatureState',
@@ -10,7 +11,9 @@ const SDK_METHODS = new Set([
   'is_feature_enabled',
   'get_feature_value',
   'useFlagsmithOverride',
-]);
+];
+
+const DEFAULT_FLAGSMITH_RECEIVERS = ['flagsmith', 'flagsmithclient', 'flags', 'fg'];
 
 // Generic method names that commonly collide with form/state libraries when not on a Flagsmith receiver
 const AMBIGUOUS_METHODS = new Set(['getValue']);
@@ -32,9 +35,20 @@ export class TsAstScanner implements LanguageScanner {
     return idx >= 0 && this.exts.has(filePath.slice(idx).toLowerCase());
   }
 
-  scan(filePath: string, relativePath: string, content: string): ScannerOutput {
+  scan(
+    filePath: string,
+    relativePath: string,
+    content: string,
+    customConfig?: ScannerCustomConfig
+  ): ScannerOutput {
     const references: CodeFlagReference[] = [];
     const dynamicReferences: DynamicReference[] = [];
+
+    const sdkMethods = new Set([
+      ...DEFAULT_SDK_METHODS,
+      ...config.customFlagMethods,
+      ...(customConfig?.customFlagMethods || []),
+    ]);
 
     const scriptKind = filePath.endsWith('.tsx')
       ? ts.ScriptKind.TSX
@@ -55,7 +69,11 @@ export class TsAstScanner implements LanguageScanner {
     };
 
     // Detect Flagsmith/override imports so generic methods like form.getValue() don't cause false positives
-    const flagsmithIdentifiers = new Set<string>(['flagsmith', 'flagsmithclient', 'flags', 'fg']);
+    const flagsmithIdentifiers = new Set<string>([
+      ...DEFAULT_FLAGSMITH_RECEIVERS,
+      ...config.customFlagReceivers,
+      ...(customConfig?.customFlagReceivers || []).map((r) => r.trim().toLowerCase()).filter(Boolean),
+    ]);
     for (const stmt of sourceFile.statements) {
       if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
         const mod = stmt.moduleSpecifier.text.toLowerCase();
@@ -320,7 +338,7 @@ export class TsAstScanner implements LanguageScanner {
           }
         } else if (
           methodName &&
-          SDK_METHODS.has(methodName) &&
+          sdkMethods.has(methodName) &&
           node.arguments.length >= 1 &&
           (!AMBIGUOUS_METHODS.has(methodName) || isAllowedReceiver)
         ) {

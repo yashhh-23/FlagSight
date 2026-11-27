@@ -334,11 +334,9 @@ export class FlagsmithClientService {
           `/projects/${projectId}/tags/`,
           {
             label: normalizedLabel,
-            color:
-              normalizedLabel.toLowerCase() === 'permanent' ||
-              normalizedLabel.toLowerCase() === 'protected'
-                ? '#10b981'
-                : '#f59e0b',
+            color: config.protectedTags.includes(normalizedLabel.toLowerCase())
+              ? '#10b981'
+              : '#f59e0b',
             description: `Applied by FlagSight (${normalizedLabel})`,
           }
         );
@@ -373,9 +371,15 @@ export class FlagsmithClientService {
   }
 
   // Get recent Audit Logs for project across pages (gracefully returns [] if restricted or unavailable)
-  async getProjectAuditLogs(projectId: string | number): Promise<FlagsmithAuditLog[]> {
+  async getProjectAuditLogs(
+    projectId: string | number,
+    maxPages = config.auditLogMaxPages
+  ): Promise<FlagsmithAuditLog[]> {
     try {
-      return await this.fetchAllPages<FlagsmithAuditLog>(`/audit/?project=${projectId}&page_size=100`, 5);
+      return await this.fetchAllPages<FlagsmithAuditLog>(
+        `/audit/?project=${projectId}&page_size=100`,
+        maxPages
+      );
     } catch {
       return [];
     }
@@ -400,7 +404,7 @@ export class FlagsmithClientService {
       const res: AxiosResponse<any> = await axios.post(
         `${this.baseUrl}/identities/`,
         {
-          identifier: identifier || 'flagsight-simulator',
+          identifier: identifier || config.defaultSimulationIdentifier,
           traits: traits.map((t) => ({
             trait_key: t.key,
             trait_value: t.value,

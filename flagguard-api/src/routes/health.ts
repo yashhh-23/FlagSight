@@ -13,6 +13,8 @@ router.get('/', (req: Request, res: Response) => {
       publicFlagsmithUrl: config.publicFlagsmithUrl,
       hasAdminToken: Boolean(config.flagsmithAdminToken),
       demoAppUrl: config.demoAppUrl,
+      protectedTags: config.protectedTags,
+      defaultSimulationIdentifier: config.defaultSimulationIdentifier,
     },
   });
 });

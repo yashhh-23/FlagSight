@@ -23,4 +23,14 @@ export const config = {
   maxMatrixEnvironments: Math.max(1, Number(process.env.MAX_MATRIX_ENVIRONMENTS) || 10),
   productionEnvPattern: process.env.PRODUCTION_ENV_PATTERN || 'prod|live',
   defaultSimulationIdentifier: process.env.DEFAULT_SIMULATION_IDENTIFIER || 'flagsight-simulator',
+  auditLogMaxPages: Math.max(1, Number(process.env.FLAGSMITH_AUDIT_LOG_MAX_PAGES) || 5),
+  customFlagMethods: (process.env.CUSTOM_FLAG_METHODS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  customFlagReceivers: (process.env.CUSTOM_FLAG_RECEIVERS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+  scanRootDir: process.env.SCAN_ROOT_DIR || '',
 };

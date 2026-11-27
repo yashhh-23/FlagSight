@@ -58,7 +58,17 @@ export function validateDriftPayload(body: any) {
     err.status = 400;
     throw err;
   }
-  const { projectId, environmentKey, repoPathOrUrl, branch, staleDaysThreshold, includeGlobs, excludeGlobs } = body;
+  const {
+    projectId,
+    environmentKey,
+    repoPathOrUrl,
+    branch,
+    staleDaysThreshold,
+    includeGlobs,
+    excludeGlobs,
+    customFlagMethods,
+    customFlagReceivers,
+  } = body;
   if (!projectId || (typeof projectId !== 'string' && typeof projectId !== 'number')) {
     const err: any = new Error('Missing or invalid required field: projectId');
     err.status = 400;
@@ -86,6 +96,12 @@ export function validateDriftPayload(body: any) {
     staleDaysThreshold: parsedThreshold,
     includeGlobs: Array.isArray(includeGlobs) ? includeGlobs : undefined,
     excludeGlobs: Array.isArray(excludeGlobs) ? excludeGlobs : undefined,
+    customFlagMethods: Array.isArray(customFlagMethods)
+      ? customFlagMethods.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+      : undefined,
+    customFlagReceivers: Array.isArray(customFlagReceivers)
+      ? customFlagReceivers.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+      : undefined,
   };
 }
 
@@ -132,7 +148,10 @@ export function validateLensPayload(body: any) {
     identitySimulation && typeof identitySimulation === 'object' && typeof identitySimulation.environmentKey === 'string'
       ? {
           environmentKey: identitySimulation.environmentKey,
-          identifier: typeof identitySimulation.identifier === 'string' ? identitySimulation.identifier : 'flagsight-simulator',
+          identifier:
+            typeof identitySimulation.identifier === 'string' && identitySimulation.identifier.trim()
+              ? identitySimulation.identifier
+              : config.defaultSimulationIdentifier,
           traits: Array.isArray(identitySimulation.traits) ? identitySimulation.traits : [],
           segmentName: typeof identitySimulation.segmentName === 'string' ? identitySimulation.segmentName : undefined,
         }
