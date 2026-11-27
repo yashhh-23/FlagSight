@@ -47,6 +47,33 @@ function getCallMethodName(node: ts.CallExpression): string {
   return '';
 }
 
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let cur: ts.Expression = expr;
+  while (true) {
+    if (ts.isParenthesizedExpression(cur)) {
+      cur = cur.expression;
+    } else if (ts.isAsExpression(cur)) {
+      cur = cur.expression;
+    } else if (ts.isTypeAssertionExpression(cur)) {
+      cur = cur.expression;
+    } else if ((ts as any).isSatisfiesExpression && (ts as any).isSatisfiesExpression(cur)) {
+      cur = (cur as any).expression;
+    } else if (
+      ts.isCallExpression(cur) &&
+      ts.isPropertyAccessExpression(cur.expression) &&
+      ts.isIdentifier(cur.expression.expression) &&
+      cur.expression.expression.text === 'Object' &&
+      cur.expression.name.text === 'freeze' &&
+      cur.arguments.length > 0
+    ) {
+      cur = cur.arguments[0];
+    } else {
+      break;
+    }
+  }
+  return cur;
+}
+
 function isFlagCallForKey(
   rawNode: ts.Expression,
   flagKey: string,
@@ -243,38 +270,68 @@ export function generateAstCleanupPatchForContent(
   const constStrings = new Map<string, string>();
   const constObjects = new Map<string, Map<string, string>>();
   const hookVars = new Set<string>();
+  const hookVarStatements = new Map<string, ts.VariableStatement>();
+  const hookVarReferences = new Map<string, ts.Identifier[]>();
 
   const visit = (node: ts.Node) => {
+    if (ts.isEnumDeclaration(node) && ts.isIdentifier(node.name)) {
+      const props = new Map<string, string>();
+      for (const member of node.members) {
+        if ((ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) && member.initializer) {
+          const init = unwrapExpression(member.initializer);
+          if (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init)) {
+            props.set(member.name.text, init.text);
+          }
+        }
+      }
+      if (props.size > 0) {
+        constObjects.set(node.name.text, props);
+      }
+    }
+
     if (
       ts.isVariableDeclaration(node) &&
       ts.isVariableDeclarationList(node.parent) &&
-      (node.parent.flags & ts.NodeFlags.Const) !== 0 &&
       ts.isIdentifier(node.name) &&
       node.initializer
     ) {
-      if (ts.isStringLiteral(node.initializer) || ts.isNoSubstitutionTemplateLiteral(node.initializer)) {
-        constStrings.set(node.name.text, node.initializer.text);
-      } else if (ts.isObjectLiteralExpression(node.initializer)) {
+      const unwrappedInit = unwrapExpression(node.initializer);
+      if (ts.isStringLiteral(unwrappedInit) || ts.isNoSubstitutionTemplateLiteral(unwrappedInit)) {
+        constStrings.set(node.name.text, unwrappedInit.text);
+      } else if (ts.isObjectLiteralExpression(unwrappedInit)) {
         const props = new Map<string, string>();
-        for (const prop of node.initializer.properties) {
+        for (const prop of unwrappedInit.properties) {
           if (
             ts.isPropertyAssignment(prop) &&
-            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
-            (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer))
+            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
           ) {
-            props.set(prop.name.text, prop.initializer.text);
+            const propInit = unwrapExpression(prop.initializer);
+            if (ts.isStringLiteral(propInit) || ts.isNoSubstitutionTemplateLiteral(propInit)) {
+              props.set(prop.name.text, propInit.text);
+            }
           }
         }
         if (props.size > 0) {
           constObjects.set(node.name.text, props);
         }
       } else if (
-        ts.isCallExpression(node.initializer) &&
-        getCallMethodName(node.initializer) === 'useFlagsmithOverride' &&
-        node.initializer.arguments.length > 0 &&
-        matchesFlagArg(node.initializer.arguments[0], flagKey, constStrings, constObjects)
+        ts.isCallExpression(unwrappedInit) &&
+        getCallMethodName(unwrappedInit) === 'useFlagsmithOverride' &&
+        unwrappedInit.arguments.length > 0 &&
+        matchesFlagArg(unwrappedInit.arguments[0], flagKey, constStrings, constObjects)
       ) {
         hookVars.add(node.name.text);
+        if (ts.isVariableStatement(node.parent.parent)) {
+          hookVarStatements.set(node.name.text, node.parent.parent);
+        }
+      }
+    }
+
+    if (ts.isIdentifier(node) && hookVars.has(node.text)) {
+      if (!ts.isVariableDeclaration(node.parent) || node.parent.name !== node) {
+        const list = hookVarReferences.get(node.text) || [];
+        list.push(node);
+        hookVarReferences.set(node.text, list);
       }
     }
 
@@ -343,6 +400,29 @@ export function generateAstCleanupPatchForContent(
   };
 
   visit(sourceFile);
+
+  // If all usages of a useFlagsmithOverride variable were removed by edits, remove the variable declaration
+  for (const [varName, varStmt] of hookVarStatements.entries()) {
+    const refs = hookVarReferences.get(varName) || [];
+    const allRefsCleaned = refs.every((ref) => {
+      const refStart = ref.getStart(sourceFile);
+      const refEnd = ref.getEnd();
+      return edits.some((e) => refStart >= e.start && refEnd <= e.end);
+    });
+
+    if (allRefsCleaned) {
+      const lineStart = content.lastIndexOf('\n', Math.max(0, varStmt.getStart(sourceFile) - 1)) + 1;
+      const leadingText = content.slice(lineStart, varStmt.getStart(sourceFile));
+      const start = /^[ \t]*$/.test(leadingText) ? lineStart : varStmt.getStart(sourceFile);
+      let end = varStmt.getEnd();
+      if (content[end] === '\r' && content[end + 1] === '\n') {
+        end += 2;
+      } else if (content[end] === '\n') {
+        end += 1;
+      }
+      edits.push({ start, end, replacement: '' });
+    }
+  }
 
   if (edits.length === 0) return '';
 

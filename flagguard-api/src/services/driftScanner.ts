@@ -19,7 +19,6 @@ import {
   parseAndValidateRemoteRepoUrl,
   calculateHealthScore,
   classifyFlags,
-  generateCleanupSnippet,
   validateRemoteConfigValue,
 } from '@flagsight/core';
 import { LanguageScanner, ScannerCustomConfig } from './scanners/types';
@@ -124,7 +123,7 @@ export class DriftScannerService {
       const activeFeatures = flagsmithFeatures.filter((f) => !f.is_archived);
       const featureNameRegexes = activeFeatures.map((f) => ({
         name: f.name,
-        regex: new RegExp(`\\b${escapeRegExp(f.name)}\\b`, 'i'),
+        regex: new RegExp(`(?<![a-zA-Z0-9_-])${escapeRegExp(f.name)}(?![a-zA-Z0-9_-])`, 'i'),
       }));
 
       const latestAuditByFeature = new Map<string | number, { date: string; author: string }>();
@@ -527,9 +526,5 @@ export class DriftScannerService {
     }
 
     return { references, dynamicReferences, scannedFilesCount };
-  }
-
-  private generateCleanupSnippet(flagKey: string, occurrences: CodeFlagReference[]): string {
-    return generateCleanupSnippet(flagKey, occurrences);
   }
 }

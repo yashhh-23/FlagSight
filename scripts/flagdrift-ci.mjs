@@ -162,7 +162,7 @@ async function main() {
       if (excludeGlobs.length > 0) {
         files = files.filter((f) => {
           const rel = path.relative(resolvedRoot, f).replace(/\\/g, '/');
-          return !excludeGlobs.some((g) => matchesGlob(rel, g) || matchesGitignore(rel, [g]));
+          return !excludeGlobs.some((g) => matchesGlob(rel, g) || matchesGitignore(rel, [g], false));
         });
       }
       let codeFlags = new Map();

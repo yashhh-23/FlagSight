@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { DriftScanResult, ScanHistoryEntry, VariantLensScanResult } from '../types/flagsight';
+import { DriftScanResult, ScanHistoryEntry, VariantLensScanResult } from '@flagsight/core';
 
 export class HistoryStoreService {
   private readonly storePath: string;

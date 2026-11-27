@@ -25,7 +25,7 @@ export interface VariantScanInput {
   onVariantComplete?: (report: VariantAuditReport, index: number, total: number) => void;
 }
 
-import { ViolationDetail, VariantAuditReport, VariantLensScanResult } from '../types/flagsight';
+import { ViolationDetail, VariantAuditReport, VariantLensScanResult } from '@flagsight/core';
 
 export type { ViolationDetail, VariantAuditReport, VariantLensScanResult };
 
@@ -240,7 +240,7 @@ export class VariantLensService {
         fsClient.getLiveFlags(identitySimulation.environmentKey).catch(() => []),
         fsClient.evaluateIdentity(
           identitySimulation.environmentKey,
-          identitySimulation.identifier || config.defaultSimulationIdentifier || 'flagsight-simulator',
+          identitySimulation.identifier || config.defaultSimulationIdentifier,
           identitySimulation.traits || []
         ),
       ]);
@@ -429,15 +429,34 @@ export class VariantLensService {
       } else if (csp && csp.includes('frame-ancestors')) {
         const match = csp.match(/frame-ancestors\s+([^;]+)/i);
         if (match) {
-          const policy = match[1].toLowerCase();
+          const policy = match[1].toLowerCase().trim();
           if (policy.includes("'none'")) {
             iframeBlocked = true;
-          } else if (
-            !policy.includes('*') &&
-            !policy.includes(webOriginHost) &&
-            !policy.includes(configWebHost)
-          ) {
-            iframeBlocked = true;
+          } else {
+            const tokens = policy.split(/\s+/).filter(Boolean);
+            const matchesOrigin = (token: string, originStr?: string) => {
+              if (token === '*') return true;
+              if (!originStr) return false;
+              try {
+                const originUrl = new URL(originStr);
+                if (token.startsWith('http://') || token.startsWith('https://')) {
+                  const tokenUrl = new URL(token);
+                  return tokenUrl.protocol === originUrl.protocol && tokenUrl.host === originUrl.host;
+                }
+                return token === originUrl.host.toLowerCase();
+              } catch {
+                return false;
+              }
+            };
+
+            const isAllowed = tokens.some(
+              (token) =>
+                matchesOrigin(token, effectiveWebOrigin) ||
+                matchesOrigin(token, config.publicWebOrigin)
+            );
+            if (!isAllowed) {
+              iframeBlocked = true;
+            }
           }
         }
       }

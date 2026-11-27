@@ -1,4 +1,4 @@
-import { CodeFlagReference, DynamicReference } from '../../types/flagsight';
+import { CodeFlagReference, DynamicReference } from '@flagsight/core';
 
 export interface ScannerCustomConfig {
   customFlagMethods?: string[];

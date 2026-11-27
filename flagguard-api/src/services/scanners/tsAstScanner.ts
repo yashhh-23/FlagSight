@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { CodeFlagReference, DynamicReference } from '../../types/flagsight';
+import { CodeFlagReference, DynamicReference } from '@flagsight/core';
 import { config } from '../../config';
 import { LanguageScanner, ScannerCustomConfig, ScannerOutput } from './types';
 

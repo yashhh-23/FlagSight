@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { EventEmitter } from 'events';
-import { AsyncJobRecord, VariantAuditReport } from '../types/flagsight';
+import { AsyncJobRecord, VariantAuditReport } from '@flagsight/core';
 import { config } from '../config';
 
 /**
