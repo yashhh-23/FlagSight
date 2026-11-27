@@ -50,6 +50,7 @@ interface VariantLensTabProps {
   auditResults: VariantLensScanResult | null;
   segments?: Array<{ id: number; name: string; description?: string; rules?: any[] }>;
   selectedEnv?: string | null;
+  defaultSimulationIdentifier?: string;
 }
 
 export function deriveTraitsFromSegmentRules(rules?: any[]): string {
@@ -121,17 +122,29 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
   auditResults,
   segments = [],
   selectedEnv = null,
+  defaultSimulationIdentifier = 'flagsight-simulator',
 }) => {
   const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
+  const [evaluationMode, setEvaluationMode] = useState<'flagsmith' | 'override'>(
+    selectedEnv ? 'flagsmith' : 'override'
+  );
+  const [hasManualModeChoice, setHasManualModeChoice] = useState<boolean>(false);
   const [expandedVariants, setExpandedVariants] = useState<Record<string, boolean>>({});
   const [forceScreenshotMode, setForceScreenshotMode] = useState<Record<string, boolean | undefined>>({});
   const [selectedSegment, setSelectedSegment] = useState<string>('');
+  const [simulationIdentifier, setSimulationIdentifier] = useState<string>('');
   const [traitInput, setTraitInput] = useState<string>('');
   const [isSimulationDismissed, setIsSimulationDismissed] = useState<boolean>(false);
 
   useEffect(() => {
     setIsSimulationDismissed(false);
   }, [selectedFeature]);
+
+  useEffect(() => {
+    if (!hasManualModeChoice) {
+      setEvaluationMode(selectedEnv ? 'flagsmith' : 'override');
+    }
+  }, [selectedEnv, hasManualModeChoice]);
 
   const parseTraits = (raw: string): Array<{ key: string; value: string | number | boolean }> => {
     return raw
@@ -182,6 +195,9 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
     if (!auditResults || auditResults.featureKey !== selectedFeature) {
       return undefined;
     }
+    if (isSimulation && isSimulationDismissed) {
+      return undefined;
+    }
     return auditResults.reports.find((r) => r.variant === variant);
   };
 
@@ -191,18 +207,59 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4 shadow-xl">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h3 className="font-bold text-white text-sm">VariantLens A11y & UI Matrix</h3>
               <span className="text-[10px] bg-purple-500/10 text-purple-400 border border-purple-500/20 px-2 py-0.5 rounded font-semibold">
                 Playwright + axe-core
               </span>
+              {selectedEnv && evaluationMode === 'flagsmith' && (
+                <span className="text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded font-semibold">
+                  Evaluated via Flagsmith Engine
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-400 max-w-2xl">
-              Renders all multivariate feature variations simultaneously. Automated Playwright Chromium scans detect color contrast, layout breaking, and WCAG accessibility violations before shipping.
+              {evaluationMode === 'flagsmith' && selectedEnv
+                ? 'Evaluates your Flagsmith environment identities, traits, and segments via the Flags API, then audits baseline vs evaluated renders with Playwright + axe-core.'
+                : 'Renders all multivariate feature variations simultaneously via direct override URLs. Automated Playwright Chromium scans detect color contrast, layout breaking, and WCAG violations.'}
             </p>
           </div>
 
-          <div className="flex items-center space-x-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {/* Evaluation Mode Toggle */}
+            {selectedEnv && (
+              <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHasManualModeChoice(true);
+                    setEvaluationMode('flagsmith');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-md font-medium transition-colors ${
+                    evaluationMode === 'flagsmith'
+                      ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 font-semibold shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Flagsmith Identity
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHasManualModeChoice(true);
+                    setEvaluationMode('override');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-md font-medium transition-colors ${
+                    evaluationMode === 'override'
+                      ? 'bg-slate-800 text-white font-semibold shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Direct Override
+                </button>
+              </div>
+            )}
+
             {/* Viewport Toggle */}
             <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-1 text-xs">
               <button
@@ -233,7 +290,19 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
             <button
               onClick={() => {
                 setIsSimulationDismissed(false);
-                onRunAudit(viewport);
+                if (evaluationMode === 'flagsmith' && selectedEnv) {
+                  const resolvedIdentifier =
+                    simulationIdentifier.trim() ||
+                    (selectedSegment ? `segment-${selectedSegment}` : defaultSimulationIdentifier);
+                  onRunAudit(viewport, {
+                    environmentKey: selectedEnv,
+                    identifier: resolvedIdentifier,
+                    traits: parseTraits(traitInput),
+                    ...(selectedSegment ? { segmentName: selectedSegment } : {}),
+                  });
+                } else {
+                  onRunAudit(viewport);
+                }
               }}
               disabled={isAuditing || !selectedFeature}
               className="flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-2.5 rounded-lg text-xs font-semibold shadow-lg shadow-emerald-600/30 transition-all disabled:opacity-50"
@@ -292,7 +361,7 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
 
         {/* Segment & Identity-Trait Multi-Flag Simulation */}
         {selectedEnv && (
-          <div className="pt-3 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+          <div className="pt-3 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
             <div>
               <label className="block text-[11px] font-medium text-slate-400 mb-1">
                 Target Segment (Optional)
@@ -319,6 +388,19 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
               </select>
             </div>
             <div>
+              <label htmlFor="variantlens-identity-input" className="block text-[11px] font-medium text-slate-400 mb-1">
+                Identity Identifier (Optional)
+              </label>
+              <input
+                id="variantlens-identity-input"
+                type="text"
+                value={simulationIdentifier}
+                onChange={(e) => setSimulationIdentifier(e.target.value)}
+                placeholder={selectedSegment ? `segment-${selectedSegment}` : defaultSimulationIdentifier}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-purple-500"
+              />
+            </div>
+            <div>
               <label className="block text-[11px] font-medium text-slate-400 mb-1">
                 Mock Identity Traits (key=value, comma-separated)
               </label>
@@ -334,9 +416,12 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
               <button
                 onClick={() => {
                   setIsSimulationDismissed(false);
+                  const resolvedIdentifier =
+                    simulationIdentifier.trim() ||
+                    (selectedSegment ? `segment-${selectedSegment}` : defaultSimulationIdentifier);
                   onRunAudit(viewport, {
                     environmentKey: selectedEnv,
-                    identifier: selectedSegment ? `segment-${selectedSegment}` : 'flagsight-simulator',
+                    identifier: resolvedIdentifier,
                     traits: parseTraits(traitInput),
                     ...(selectedSegment ? { segmentName: selectedSegment } : {}),
                   });

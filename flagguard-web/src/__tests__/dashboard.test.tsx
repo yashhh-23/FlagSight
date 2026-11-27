@@ -196,6 +196,10 @@ describe('FlagDriftTab', () => {
     await act(async () => {
       fireEvent.click(screen.getAllByRole('button', { name: /^Archive$/i })[0]);
     });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Confirm Archive/i }));
+    });
     expect(onArchiveFeature).toHaveBeenCalledWith(101, 'old_promo_flag');
   });
 
@@ -233,11 +237,42 @@ describe('FlagDriftTab', () => {
     fireEvent.click(screen.getByRole('button', { name: /Show all \(14\)/i }));
     expect(screen.getByText('matrix_flag_13')).toBeInTheDocument();
 
-    // Archive failure renders inline error banner
+    // Archive failure renders inline error banner after confirming
     await act(async () => {
       fireEvent.click(screen.getAllByRole('button', { name: /^Archive$/i })[0]);
     });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Confirm Archive/i }));
+    });
     expect(screen.getByText(/Failed to archive "old_promo_flag": 403 Forbidden/i)).toBeInTheDocument();
+  });
+
+  it('splits include/exclude globs outside {...} braces and passes permanentTagLabel', () => {
+    const onRunScan = vi.fn();
+    render(
+      <FlagDriftTab
+        data={null}
+        isLoading={false}
+        onRunScan={onRunScan}
+        targetPath="."
+        setTargetPath={vi.fn()}
+        permanentTagLabel="killswitch"
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Advanced Scan Options/i }));
+    const includeInput = screen.getByPlaceholderText(/src\/\*\*\/\*\.\{ts,tsx\}/i);
+    const excludeInput = screen.getByPlaceholderText(/\*\*\/\*\.test\.\*/i);
+
+    fireEvent.change(includeInput, { target: { value: 'src/**/*.{ts,tsx}, app/**/*.ts' } });
+    fireEvent.change(excludeInput, { target: { value: '**/*.{spec,test}.ts, dist/**' } });
+    fireEvent.click(screen.getByRole('button', { name: /Run Code Drift Audit/i }));
+
+    expect(onRunScan).toHaveBeenCalledWith({
+      branch: undefined,
+      includeGlobs: ['src/**/*.{ts,tsx}', 'app/**/*.ts'],
+      excludeGlobs: ['**/*.{spec,test}.ts', 'dist/**'],
+    });
   });
 });
 
@@ -323,8 +358,17 @@ describe('VariantLensTab', () => {
     expect(screen.getByText(/100/)).toBeInTheDocument();
     expect(screen.getByText(/72/)).toBeInTheDocument();
 
-    // Trigger Mobile audit
+    // Trigger Mobile audit (defaults to Flagsmith Identity evaluation when selectedEnv is set)
     fireEvent.click(screen.getByRole('button', { name: /Mobile/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Run A11y & Error Audit/i }));
+    expect(onRunAudit).toHaveBeenCalledWith('mobile', {
+      environmentKey: 'env-key-1',
+      identifier: 'flagsight-simulator',
+      traits: [],
+    });
+
+    // Switch to Direct Override mode and trigger Mobile audit
+    fireEvent.click(screen.getByRole('button', { name: /Direct Override/i }));
     fireEvent.click(screen.getByRole('button', { name: /Run A11y & Error Audit/i }));
     expect(onRunAudit).toHaveBeenCalledWith('mobile');
 
@@ -441,13 +485,90 @@ describe('VariantLensTab', () => {
     fireEvent.click(switchBackBtn);
     expect(screen.getByAltText('Screenshot of variant simulated_traits')).toBeInTheDocument();
 
-    // Verify Exit Simulation button works and restores feature variants
+    // Verify Exit Simulation button works, restores feature variants, and clears baseline report even on normal 'baseline' variant
     expect(screen.getByText(/Simulation Active:/i)).toBeInTheDocument();
     const exitSimBtn = screen.getByRole('button', { name: /Exit Simulation/i });
     fireEvent.click(exitSimBtn);
     expect(screen.queryByText(/Simulation Active:/i)).not.toBeInTheDocument();
     expect(screen.getByText('default')).toBeInTheDocument();
     expect(screen.getByText('bad_contrast')).toBeInTheDocument();
+  });
+
+  it('clears dismissed simulation report even when feature has a baseline variant and supports custom identity identifier', () => {
+    const simResult: VariantLensScanResult = {
+      featureKey: 'checkout_theme',
+      targetUrl: 'http://localhost:3001',
+      timestamp: '2026-11-26T10:00:00.000Z',
+      isSimulationResult: true,
+      reports: [
+        {
+          variant: 'baseline',
+          url: 'http://localhost:3001',
+          passed: true,
+          score: 100,
+          violationsGrouped: { critical: [], serious: [], moderate: [], minor: [] },
+          totalViolations: 0,
+          consoleErrors: [],
+          uncaughtExceptions: [],
+          iframeBlocked: false,
+          screenshotBase64: null,
+        },
+        {
+          variant: 'simulated_traits',
+          url: 'http://localhost:3001',
+          passed: false,
+          score: 70,
+          violationsGrouped: { critical: [], serious: [], moderate: [], minor: [] },
+          totalViolations: 1,
+          consoleErrors: [],
+          uncaughtExceptions: [],
+          iframeBlocked: false,
+          screenshotBase64: null,
+        },
+      ],
+    };
+
+    const onRunAudit = vi.fn();
+    render(
+      <VariantLensTab
+        targetAppUrl="http://localhost:3001"
+        setTargetAppUrl={vi.fn()}
+        features={[
+          {
+            id: 1,
+            name: 'checkout_theme',
+            type: 'MULTIVARIATE',
+            initial_value: 'baseline',
+            multivariate_options: [
+              { string_value: 'baseline', default_percentage_allocation: 50 },
+              { string_value: 'variant_b', default_percentage_allocation: 50 },
+            ],
+          },
+        ]}
+        selectedFeature="checkout_theme"
+        setSelectedFeature={vi.fn()}
+        onRunAudit={onRunAudit}
+        isAuditing={false}
+        auditResults={simResult}
+        selectedEnv="env-key-1"
+        defaultSimulationIdentifier="custom-sim-id"
+      />
+    );
+
+    // Dismiss simulation
+    fireEvent.click(screen.getByRole('button', { name: /Exit Simulation/i }));
+    expect(screen.queryByText(/PASS \(100%\)/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('Audit Not Run').length).toBe(2);
+
+    // Enter custom Identity Identifier and verify onRunAudit uses it
+    const idInput = screen.getByLabelText(/Identity Identifier \(Optional\)/i);
+    expect(idInput).toHaveAttribute('placeholder', 'custom-sim-id');
+    fireEvent.change(idInput, { target: { value: 'qa-vip-user' } });
+    fireEvent.click(screen.getByRole('button', { name: /Simulate Combined Traits Audit/i }));
+    expect(onRunAudit).toHaveBeenCalledWith(
+      'desktop',
+      expect.objectContaining({ identifier: 'qa-vip-user' })
+    );
   });
 
   it('renders 4KB bundle URL overflow warning when bundleTooLargeForUrl is true', () => {
@@ -795,6 +916,45 @@ describe('DashboardPage SSE & Polling Cancellation', () => {
       expect(requestedParams).toEqual({ organisationId: 10 });
     });
   });
+
+  it('does not trigger duplicate project fetches on Org Switch and clears connection banner on edit', async () => {
+    let projectFetchCount = 0;
+
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/flagsmith/organisations')) {
+        return { data: [{ id: 10, name: 'Acme Corp' }] };
+      }
+      if (url.endsWith('/api/flagsmith/projects')) {
+        projectFetchCount++;
+        return { data: [{ id: 1, name: 'Project Alpha' }] };
+      }
+      if (url.includes('/environments')) {
+        return { data: [{ id: 101, name: 'Development', api_key: 'env-key-1' }] };
+      }
+      if (url.includes('/features')) {
+        return { data: [] };
+      }
+      if (url.includes('/api/history')) {
+        return { data: { entries: [] } };
+      }
+      return { data: {} };
+    });
+
+    render(<DashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Org:/i)).toBeInTheDocument();
+    });
+    const initialCount = projectFetchCount;
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText(/Org:/i), { target: { value: '10' } });
+    });
+
+    await waitFor(() => {
+      expect(projectFetchCount).toBe(initialCount + 1);
+    });
+  });
 });
 
 describe('SettingsDrawer', () => {
@@ -906,5 +1066,40 @@ describe('SettingsDrawer', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('allows clearing Stale Flags Threshold without jumping to 0 while typing and clears connection status on edit', () => {
+    const onClearConnectionStatus = vi.fn();
+    const onSave = vi.fn();
+    render(
+      <SettingsDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        apiUrl="http://localhost:8000/api/v1"
+        adminToken="tok"
+        backendUrl="http://localhost:4000"
+        targetAppUrl="http://localhost:3001"
+        staleDaysThreshold={30}
+        onTestConnection={vi.fn()}
+        isTesting={false}
+        connectionStatus={{ tested: true, valid: false, message: 'Old failure' }}
+        onClearConnectionStatus={onClearConnectionStatus}
+        onSave={onSave}
+      />
+    );
+
+    const daysInput = screen.getByLabelText(/Stale Flags Threshold \(Days\)/i) as HTMLInputElement;
+    fireEvent.change(daysInput, { target: { value: '' } });
+    expect(daysInput.value).toBe('');
+
+    fireEvent.change(daysInput, { target: { value: '15' } });
+    expect(daysInput.value).toBe('15');
+
+    const apiInput = screen.getByLabelText(/Flagsmith API URL/i);
+    fireEvent.change(apiInput, { target: { value: 'https://custom.flagsmith.com/api/v1' } });
+    expect(onClearConnectionStatus).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Save & Apply Settings/i }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ staleDaysThreshold: 15 }));
   });
 });

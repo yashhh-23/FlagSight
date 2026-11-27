@@ -57,6 +57,9 @@ export default function DashboardPage() {
   const [isLoadingMetadata, setIsLoadingMetadata] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [protectedTags, setProtectedTags] = useState<string[]>(['permanent', 'protected']);
+  const [defaultSimIdentifier, setDefaultSimIdentifier] = useState<string>('flagsight-simulator');
+  const [refreshNonce, setRefreshNonce] = useState<number>(0);
   const [connectionStatus, setConnectionStatus] = useState<{
     tested: boolean;
     valid: boolean;
@@ -118,19 +121,21 @@ export default function DashboardPage() {
     setIsHydrated(true);
   }, []);
 
-  // Fetch projects and organisations from backend (accepts optional overrides during settings save)
+  // Fetch projects, organisations, and server config defaults
   const fetchProjectsAndMetadata = useCallback(
     async (override?: {
       backendUrl?: string;
       apiUrl?: string;
       adminToken?: string;
       organisationId?: number | null;
+      signal?: AbortSignal;
     }) => {
       setIsLoadingMetadata(true);
       const bUrl = override?.backendUrl ?? backendUrl;
       const aUrl = (override?.apiUrl ?? apiUrl).trim();
       const aToken = (override?.adminToken ?? adminToken).trim();
       const targetOrg = override && 'organisationId' in override ? override.organisationId : selectedOrg;
+      const signal = override?.signal;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (aUrl && aUrl !== DEFAULT_FLAGSMITH_URL) {
         headers['x-flagsmith-api-url'] = aUrl;
@@ -140,17 +145,35 @@ export default function DashboardPage() {
       }
 
       try {
-        const [orgsRes, projsRes] = await Promise.allSettled([
+        const [orgsRes, projsRes, healthRes] = await Promise.allSettled([
           axios.get(`${bUrl}/api/flagsmith/organisations`, {
             headers,
+            signal,
             timeout: 8000,
           }),
           axios.get(`${bUrl}/api/flagsmith/projects`, {
             headers,
             params: targetOrg ? { organisationId: targetOrg } : undefined,
+            signal,
             timeout: 8000,
           }),
+          axios.get(`${bUrl}/api/health`, {
+            signal,
+            timeout: 5000,
+          }),
         ]);
+
+        if (signal?.aborted) return;
+
+        if (healthRes.status === 'fulfilled' && healthRes.value.data?.config) {
+          const cfg = healthRes.value.data.config;
+          if (Array.isArray(cfg.protectedTags) && cfg.protectedTags.length > 0) {
+            setProtectedTags(cfg.protectedTags);
+          }
+          if (typeof cfg.defaultSimulationIdentifier === 'string' && cfg.defaultSimulationIdentifier.trim()) {
+            setDefaultSimIdentifier(cfg.defaultSimulationIdentifier.trim());
+          }
+        }
 
         if (orgsRes.status === 'fulfilled' && Array.isArray(orgsRes.value.data)) {
           setOrganisations(orgsRes.value.data);
@@ -166,13 +189,17 @@ export default function DashboardPage() {
             return projs[0]?.id ?? null;
           });
         } else {
+          if (axios.isCancel(projsRes.reason) || signal?.aborted) return;
           throw projsRes.reason;
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (axios.isCancel(err) || err?.name === 'AbortError' || signal?.aborted) return;
         console.warn('[Dashboard] Could not fetch projects:', err);
         setIsConnected(false);
       } finally {
-        setIsLoadingMetadata(false);
+        if (!signal?.aborted) {
+          setIsLoadingMetadata(false);
+        }
       }
     },
     [backendUrl, apiUrl, adminToken, selectedOrg]
@@ -191,6 +218,11 @@ export default function DashboardPage() {
     const finalBackendUrl = savedSettings ? savedSettings.backendUrl : backendUrl;
     const finalTargetAppUrl = savedSettings ? savedSettings.targetAppUrl : targetAppUrl;
     const finalStaleDays = savedSettings ? savedSettings.staleDaysThreshold : staleDaysThreshold;
+
+    const connectionChanged =
+      finalApiUrl !== apiUrl ||
+      finalAdminToken !== adminToken ||
+      finalBackendUrl !== backendUrl;
 
     if (savedSettings) {
       setApiUrl(finalApiUrl);
@@ -212,14 +244,12 @@ export default function DashboardPage() {
       localStorage.setItem('FLAGGUARD_STALE_DAYS', String(finalStaleDays));
     }
     autoScanAttemptedKeyRef.current = null;
-    fetchProjectsAndMetadata({
-      backendUrl: finalBackendUrl,
-      apiUrl: finalApiUrl,
-      adminToken: finalAdminToken,
-    });
+    if (!connectionChanged) {
+      setRefreshNonce((n) => n + 1);
+    }
   };
 
-  // Test connection function
+  // Test connection function (scoped to drawer only; does not mutate global isConnected)
   const handleTestConnection = async (draft?: { apiUrl: string; adminToken: string; backendUrl: string }) => {
     setIsTestingConnection(true);
     const targetBackend = draft ? draft.backendUrl : backendUrl;
@@ -245,14 +275,12 @@ export default function DashboardPage() {
         valid: res.data.valid,
         message: res.data.message || 'Connected to Flagsmith successfully!',
       });
-      setIsConnected(true);
     } catch (err: any) {
       setConnectionStatus({
         tested: true,
         valid: false,
         message: err.response?.data?.error || err.message || 'Connection failed',
       });
-      setIsConnected(false);
     } finally {
       setIsTestingConnection(false);
     }
@@ -286,7 +314,6 @@ export default function DashboardPage() {
     setIsDriftLoading(false);
     setIsLensAuditing(false);
     autoScanAttemptedKeyRef.current = null;
-    fetchProjectsAndMetadata({ organisationId: orgId });
   };
 
   const handleSelectProject = (id: number) => {
@@ -318,13 +345,17 @@ export default function DashboardPage() {
     autoScanAttemptedKeyRef.current = null;
   };
 
-  // Initial load after client settings hydration
+  // Initial load & reactive reload when connection parameters, selected org, or refreshNonce change
   useEffect(() => {
     if (!isHydrated) return;
-    fetchProjectsAndMetadata();
-  }, [isHydrated, fetchProjectsAndMetadata]);
+    const controller = new AbortController();
+    fetchProjectsAndMetadata({ signal: controller.signal });
+    return () => {
+      controller.abort();
+    };
+  }, [isHydrated, fetchProjectsAndMetadata, refreshNonce]);
 
-  // When project changes, fetch environments and features
+  // When project changes, fetch environments and features (with cancellation against rapid switching)
   useEffect(() => {
     if (!selectedProject) {
       setEnvironments([]);
@@ -335,12 +366,17 @@ export default function DashboardPage() {
       return;
     }
 
+    const controller = new AbortController();
+    let cancelled = false;
+
     const fetchProjectDetails = async () => {
       try {
         // Fetch environments
         const envRes = await axios.get(`${backendUrl}/api/flagsmith/projects/${selectedProject}/environments`, {
           headers: getHeaders(),
+          signal: controller.signal,
         });
+        if (cancelled || controller.signal.aborted) return;
         const envs = envRes.data || [];
         setEnvironments(envs);
 
@@ -352,13 +388,20 @@ export default function DashboardPage() {
         const [featRes, segRes] = await Promise.all([
           axios.get(`${backendUrl}/api/flagsmith/projects/${selectedProject}/features`, {
             headers: getHeaders(),
+            signal: controller.signal,
           }),
           axios
             .get(`${backendUrl}/api/flagsmith/projects/${selectedProject}/segments`, {
               headers: getHeaders(),
+              signal: controller.signal,
             })
-            .catch(() => ({ data: [] })),
+            .catch((segErr) => {
+              if (axios.isCancel(segErr) || controller.signal.aborted) throw segErr;
+              return { data: [] };
+            }),
         ]);
+        if (cancelled || controller.signal.aborted) return;
+
         const feats = featRes.data || [];
         setFeatures(feats);
         setSegments(Array.isArray(segRes.data) ? segRes.data : []);
@@ -372,12 +415,20 @@ export default function DashboardPage() {
         } else {
           setSelectedFeature('');
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (cancelled || axios.isCancel(err) || err?.name === 'AbortError' || controller.signal.aborted) {
+          return;
+        }
         console.warn('[Dashboard] Failed to fetch project details:', err);
       }
     };
 
     fetchProjectDetails();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [selectedProject, backendUrl, getHeaders]);
 
   // Clean up any active SSE connections and polling requests on unmount
@@ -628,6 +679,7 @@ export default function DashboardPage() {
                 targetUrl: targetAppUrl,
                 timestamp: new Date().toISOString(),
                 reports: [...streamedReports],
+                isSimulationResult: Boolean(identitySimulation),
               });
             }
           } catch {
@@ -698,6 +750,7 @@ export default function DashboardPage() {
                   targetUrl: targetAppUrl,
                   timestamp: new Date().toISOString(),
                   reports: pollRes.data.partialReports,
+                  isSimulationResult: Boolean(identitySimulation),
                 });
               }
               if (pollRes.data?.status === 'completed' && pollRes.data?.result) {
@@ -769,7 +822,7 @@ export default function DashboardPage() {
         onOpenSettings={() => setIsSettingsOpen(true)}
         isConnected={isConnected}
         isLoading={isLoadingMetadata}
-        onRefresh={() => fetchProjectsAndMetadata()}
+        onRefresh={() => setRefreshNonce((n) => n + 1)}
       />
 
       {/* Main View Area */}
@@ -872,6 +925,7 @@ export default function DashboardPage() {
             selectedProject={selectedProject}
             selectedEnv={selectedEnv}
             historyEntries={historyEntries}
+            permanentTagLabel={protectedTags[0] || 'permanent'}
             onArchiveFeature={async (featureId) => {
               if (!selectedProject) return;
               await axios.post(
@@ -906,6 +960,7 @@ export default function DashboardPage() {
             auditResults={lensResults}
             segments={segments}
             selectedEnv={selectedEnv}
+            defaultSimulationIdentifier={defaultSimIdentifier}
           />
         )}
       </main>
@@ -927,6 +982,7 @@ export default function DashboardPage() {
         onTestConnection={handleTestConnection}
         isTesting={isTestingConnection}
         connectionStatus={connectionStatus}
+        onClearConnectionStatus={() => setConnectionStatus({ tested: false, valid: false, message: '' })}
         onSave={handleSaveSettings}
       />
     </div>

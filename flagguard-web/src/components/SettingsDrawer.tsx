@@ -31,6 +31,7 @@ interface SettingsDrawerProps {
     valid: boolean;
     message: string;
   };
+  onClearConnectionStatus?: () => void;
   onSave: (settings?: SavedSettings) => void;
 }
 
@@ -50,6 +51,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onTestConnection,
   isTesting,
   connectionStatus,
+  onClearConnectionStatus,
   onSave,
 }) => {
   // Local draft state isolates form inputs from active dashboard queries until 'Apply & Save' is clicked
@@ -57,17 +59,26 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [draftAdminToken, setDraftAdminToken] = useState(adminToken);
   const [draftBackendUrl, setDraftBackendUrl] = useState(backendUrl);
   const [draftTargetAppUrl, setDraftTargetAppUrl] = useState(targetAppUrl);
-  const [draftStaleDays, setDraftStaleDays] = useState(staleDaysThreshold);
+  const [draftStaleDays, setDraftStaleDays] = useState(String(staleDaysThreshold));
   const drawerRef = useRef<HTMLDivElement>(null);
 
-  // Sync draft state from active props whenever drawer opens
+  const parseStaleDays = (raw: string): number => {
+    const trimmed = raw.trim();
+    if (!trimmed) return 0;
+    const parsed = parseInt(trimmed, 10);
+    if (Number.isNaN(parsed)) return staleDaysThreshold;
+    return Math.max(0, Math.min(365, parsed));
+  };
+
+  // Sync draft state from active props and clear stale test banners whenever drawer opens
   useEffect(() => {
     if (isOpen) {
       setDraftApiUrl(apiUrl);
       setDraftAdminToken(adminToken);
       setDraftBackendUrl(backendUrl);
       setDraftTargetAppUrl(targetAppUrl);
-      setDraftStaleDays(staleDaysThreshold);
+      setDraftStaleDays(String(staleDaysThreshold));
+      onClearConnectionStatus?.();
     }
   }, [isOpen, apiUrl, adminToken, backendUrl, targetAppUrl, staleDaysThreshold]);
 
@@ -76,7 +87,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     setDraftAdminToken(adminToken);
     setDraftBackendUrl(backendUrl);
     setDraftTargetAppUrl(targetAppUrl);
-    setDraftStaleDays(staleDaysThreshold);
+    setDraftStaleDays(String(staleDaysThreshold));
+    onClearConnectionStatus?.();
     onClose();
   };
 
@@ -95,7 +107,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   if (!isOpen) return null;
 
   const handleApply = () => {
-    const clampedDays = Math.max(0, Math.min(365, draftStaleDays));
+    const clampedDays = parseStaleDays(draftStaleDays);
     const saved: SavedSettings = {
       apiUrl: draftApiUrl.trim(),
       adminToken: draftAdminToken.trim(),
@@ -164,7 +176,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               id="settings-api-url"
               type="text"
               value={draftApiUrl}
-              onChange={(e) => setDraftApiUrl(e.target.value)}
+              onChange={(e) => {
+                setDraftApiUrl(e.target.value);
+                onClearConnectionStatus?.();
+              }}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
               placeholder="http://localhost:8000/api/v1"
             />
@@ -183,7 +198,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               id="settings-admin-token"
               type="password"
               value={draftAdminToken}
-              onChange={(e) => setDraftAdminToken(e.target.value)}
+              onChange={(e) => {
+                setDraftAdminToken(e.target.value);
+                onClearConnectionStatus?.();
+              }}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500 font-mono"
               placeholder="Paste Flagsmith Organisation API Key or Token"
             />
@@ -202,7 +220,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               id="settings-backend-url"
               type="text"
               value={draftBackendUrl}
-              onChange={(e) => setDraftBackendUrl(e.target.value)}
+              onChange={(e) => {
+                setDraftBackendUrl(e.target.value);
+                onClearConnectionStatus?.();
+              }}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
               placeholder="http://localhost:4000"
             />
@@ -241,10 +262,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               min={0}
               max={365}
               value={draftStaleDays}
-              onChange={(e) => {
-                const parsed = parseInt(e.target.value, 10);
-                setDraftStaleDays(Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(365, parsed)));
-              }}
+              onChange={(e) => setDraftStaleDays(e.target.value)}
+              onBlur={() => setDraftStaleDays(String(parseStaleDays(draftStaleDays)))}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
             />
             <p className="text-[11px] text-slate-500">

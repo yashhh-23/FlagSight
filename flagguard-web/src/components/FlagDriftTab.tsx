@@ -17,6 +17,7 @@ import {
   Sliders
 } from 'lucide-react';
 import { CodeFlagReference, DriftScanData, ScanHistoryEntry } from '@/types/flagsight';
+import { splitGlobsOutsideBraces } from '@/utils/featureUtils';
 
 export type { CodeFlagReference, DriftScanData };
 
@@ -58,6 +59,11 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
   const [expandedLocations, setExpandedLocations] = useState<Record<string, boolean>>({});
   const [actionBusyKey, setActionBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [archiveConfirmTarget, setArchiveConfirmTarget] = useState<{
+    featureId: number;
+    flagKey: string;
+    rowKey: string;
+  } | null>(null);
   const [showAllMatrix, setShowAllMatrix] = useState<boolean>(false);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
   const [branch, setBranch] = useState<string>('');
@@ -65,14 +71,8 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
   const [excludeGlobsInput, setExcludeGlobsInput] = useState<string>('');
 
   const handleTriggerScan = () => {
-    const includeGlobs = includeGlobsInput
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const excludeGlobs = excludeGlobsInput
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const includeGlobs = splitGlobsOutsideBraces(includeGlobsInput);
+    const excludeGlobs = splitGlobsOutsideBraces(excludeGlobsInput);
 
     onRunScan({
       branch: branch.trim() || undefined,
@@ -805,18 +805,13 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
                       {/* One-click Archive (Stale / Unused) */}
                       {(item.type === 'stale' || item.type === 'unused') && item.featureId && onArchiveFeature && (
                         <button
-                          onClick={async () => {
-                            setActionBusyKey(`arch-${rowKey}`);
+                          onClick={() => {
                             setActionError(null);
-                            try {
-                              await onArchiveFeature(item.featureId!, item.flagKey);
-                            } catch (err: any) {
-                              setActionError(
-                                `Failed to archive "${item.flagKey}": ${err?.response?.data?.error || err?.message || 'Request failed'}`
-                              );
-                            } finally {
-                              setActionBusyKey(null);
-                            }
+                            setArchiveConfirmTarget({
+                              featureId: item.featureId!,
+                              flagKey: item.flagKey,
+                              rowKey,
+                            });
                           }}
                           disabled={actionBusyKey === `arch-${rowKey}`}
                           title="Archive flag in Flagsmith"
@@ -845,6 +840,55 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* Archive Feature Confirmation Modal */}
+      {archiveConfirmTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="archive-confirm-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+        >
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <h4 id="archive-confirm-title" className="text-sm font-bold text-white">
+              Archive Feature in Flagsmith?
+            </h4>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              This will archive <code className="text-red-400 font-mono">{archiveConfirmTarget.flagKey}</code> in Flagsmith. Ensure any remaining code references are cleaned up before archiving.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setArchiveConfirmTarget(null)}
+                className="px-3.5 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = archiveConfirmTarget;
+                  setArchiveConfirmTarget(null);
+                  setActionBusyKey(`arch-${target.rowKey}`);
+                  setActionError(null);
+                  try {
+                    await onArchiveFeature?.(target.featureId, target.flagKey);
+                  } catch (err: any) {
+                    setActionError(
+                      `Failed to archive "${target.flagKey}": ${err?.response?.data?.error || err?.message || 'Request failed'}`
+                    );
+                  } finally {
+                    setActionBusyKey(null);
+                  }
+                }}
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-500 text-white transition-colors"
+              >
+                Confirm Archive
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

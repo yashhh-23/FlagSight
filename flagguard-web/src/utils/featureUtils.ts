@@ -1,2 +1,2 @@
-export { getFeatureVariants, buildOverrideUrl } from '@flagsight/core';
+export { getFeatureVariants, buildOverrideUrl, splitGlobsOutsideBraces } from '@flagsight/core';
 export type { FeatureLike } from '@flagsight/core';
