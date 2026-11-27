@@ -22,7 +22,8 @@ try {
 } catch {
   formatFlagsmithAuthHeader = (token) => {
     const trimmed = String(token || '').trim();
-    return trimmed.startsWith('ser.') ? `Api-Key ${trimmed}` : `Token ${trimmed}`;
+    if (/^(Api-Key|Token|Bearer)\s+/i.test(trimmed)) return trimmed;
+    return /^[a-f0-9]{40}$/i.test(trimmed) ? `Token ${trimmed}` : `Api-Key ${trimmed}`;
   };
 }
 
@@ -370,6 +371,9 @@ async function main() {
   console.log(`   • Updated .env with NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY=${devEnv.api_key}`);
   console.log('   • Seeded: checkout_theme (MULTIVARIATE), dark_mode_v1 (STALE), beta_export (UNUSED)');
   console.log('   • Intentionally omitted: legacy_banner (ZOMBIE demo flag in demo-app)');
+  console.log('   • Tip: Recreate running containers to load updated .env keys:');
+  console.log('       docker compose up -d flagguard-api demo-app');
+  console.log('   • Tip: In FlagGuard Settings (⚙️), set Stale Flags Threshold = 0 on a fresh DB to see dark_mode_v1 flagged immediately.');
   console.log('====================================================');
 }
 

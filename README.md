@@ -1,7 +1,7 @@
 # 🛡️ FlagGuard Studio
 
-[![Tests: 71 Passed](https://img.shields.io/badge/tests-71%20passed-brightgreen.svg)](#-comprehensive-testing-guide)
-[![API Tests: 49 Passed](https://img.shields.io/badge/api%20tests-49%20passed-blue.svg)](#1-backend-api--core-tests-49-passing-tests)
+[![Tests: 73 Passed](https://img.shields.io/badge/tests-73%20passed-brightgreen.svg)](#-comprehensive-testing-guide)
+[![API Tests: 51 Passed](https://img.shields.io/badge/api%20tests-51%20passed-blue.svg)](#1-backend-api--core-tests-51-passing-tests)
 [![Web Tests: 22 Passed](https://img.shields.io/badge/vitest-22%20passed-blueviolet.svg)](#2-frontend-web-dashboard-tests-22-passing-tests)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 
@@ -163,17 +163,18 @@ docker-compose up -d --build
    FLAGSMITH_ADMIN_TOKEN=your_copied_admin_token_here
    ```
 
-### 4. Seed the Demo Flags
+### 4. Seed the Demo Flags & Reload Containers
 Once `FLAGSMITH_ADMIN_TOKEN` is in `.env`, run:
 ```bash
 npm run seed
+docker compose up -d flagguard-api demo-app
 ```
-This uses `@flagsmith/cli` (when installed, with Management API fallback) to create `checkout_theme`, `dark_mode_v1`, and `beta_export`, intentionally omits `legacy_banner` for Zombie detection, and writes `NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY` into `.env`.
+This uses `@flagsmith/cli` (when installed, with Management API fallback) to create `checkout_theme`, `dark_mode_v1`, and `beta_export`, provisions the `enterprise_users` (`plan == enterprise` -> `bad_contrast`) segment override, intentionally omits `legacy_banner` for Zombie detection, and writes `NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY` into `.env`. Recreating `flagguard-api` and `demo-app` ensures they pick up the updated `.env` keys.
 
 ### 5. End-to-End Demo Story
 1. **Flagsmith Flag Change -> Re-Scan**: Update `checkout_theme` or evaluate an identity/segment in Flagsmith (or trigger the Flagsmith Webhook to `POST /api/webhooks/flagsmith`).
-2. **VariantLens Catches Contrast Failure**: Run VariantLens in **Evaluated via Flagsmith Engine** mode (`http://localhost:3000`). FlagGuard evaluates baseline vs. the Flagsmith identity via `/api/v1/identities/`, renders the Flagsmith-served `bad_contrast` variant in Playwright + `axe-core`, and flags the WCAG 2.1 AA contrast failure (~1.3:1).
-3. **FlagDrift Produces Cleanup Patch**: Run FlagDrift Guardian on the repository. It detects `legacy_banner` as a **Zombie Flag** (missing in Flagsmith), `dark_mode_v1` as **Stale**, and `beta_export` as **Unused**, and generates a `git apply`-ready `flagdrift-cleanup.patch` unified diff.
+2. **VariantLens Catches Contrast Failure**: Run VariantLens in **Evaluated via Flagsmith Engine** mode (`http://localhost:3000`) with trait `plan=enterprise`. FlagGuard evaluates baseline vs. the Flagsmith identity via `/api/v1/identities/`, renders the Flagsmith-served `bad_contrast` variant in Playwright + `axe-core`, and flags the WCAG 2.1 AA contrast failure.
+3. **FlagDrift Produces Cleanup Patch**: Open **Settings (⚙️)** and set **Stale Flags Threshold (Days)** to `0` (on a fresh DB, flags have `0` days active), then run FlagDrift Guardian on the repository. It detects `legacy_banner` as a **Zombie Flag** (missing in Flagsmith), `dark_mode_v1` as **Stale**, and `beta_export` as **Unused**, and generates a `git apply`-ready `flagdrift-cleanup.patch` unified diff.
 
 ### 6. Port Map
 | Service | URL | Role |
@@ -187,9 +188,9 @@ This uses `@flagsmith/cli` (when installed, with Management API fallback) to cre
 
 ## 🧪 Comprehensive Testing Guide
 
-FlagGuard Studio includes a complete suite of **71 automated tests** across unit, integration, and frontend component suites (**49 API unit/integration tests** + **22 Web/Component Vitest tests**):
+FlagGuard Studio includes a complete suite of **73 automated tests** across unit, integration, and frontend component suites (**51 API unit/integration tests** + **22 Web/Component Vitest tests**):
 
-### 1. Backend API & Core Tests (49 Passing Tests)
+### 1. Backend API & Core Tests (51 Passing Tests)
 Runs TypeScript compile and executes Node.js native test runner across security, AST scanning, pagination, rate limiting, and unified classification:
 ```bash
 npm run test:api
