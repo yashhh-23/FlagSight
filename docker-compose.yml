@@ -44,7 +44,7 @@ services:
   # 2. Flagsmith Database Migration Runner
   # ----------------------------------------------------
   migrate-db:
-    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    image: docker.flagsmith.com/flagsmith/flagsmith:v2.162.0
     command: migrate
     environment: *flagsmith-env
     networks:
@@ -57,7 +57,7 @@ services:
   # 3. Main Flagsmith API & Dashboard
   # ----------------------------------------------------
   flagsmith:
-    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    image: docker.flagsmith.com/flagsmith/flagsmith:v2.162.0
     restart: unless-stopped
     command: serve
     environment: *flagsmith-env
@@ -80,7 +80,7 @@ services:
   # 4. Flagsmith Task Processor
   # ----------------------------------------------------
   flagsmith-task-processor:
-    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    image: docker.flagsmith.com/flagsmith/flagsmith:v2.162.0
     restart: unless-stopped
     command: run-task-processor
     environment: *flagsmith-env
@@ -105,11 +105,11 @@ services:
     environment:
       - PORT=4000
       - INTERNAL_FLAGSMITH_URL=${INTERNAL_FLAGSMITH_URL:-http://flagsmith:8000/api/v1}
-      - PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
+      - PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
       - FLAGSMITH_ADMIN_TOKEN=${FLAGSMITH_ADMIN_TOKEN}
       - DEMO_APP_URL=${DEMO_APP_INTERNAL_URL:-http://demo-app:3001}
-      - DEMO_APP_PUBLIC_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:3001}
-      - PUBLIC_WEB_ORIGIN=${PUBLIC_WEB_ORIGIN:-http://localhost:3000}
+      - DEMO_APP_PUBLIC_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:${DEMO_APP_PORT:-3001}}
+      - PUBLIC_WEB_ORIGIN=${PUBLIC_WEB_ORIGIN:-http://localhost:${FLAGGUARD_WEB_PORT:-3000}}
       - FLAGSMITH_WEBHOOK_SECRET=${FLAGSMITH_WEBHOOK_SECRET:-}
       - HISTORY_STORE_PATH=/app/data/history.json
     volumes:
@@ -135,17 +135,17 @@ services:
       context: .
       dockerfile: flagguard-web/Dockerfile
       args:
-        - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:4000}
-        - NEXT_PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
-        - NEXT_PUBLIC_DEMO_APP_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:3001}
+        - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:${FLAGGUARD_API_PORT:-4000}}
+        - NEXT_PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
+        - NEXT_PUBLIC_DEMO_APP_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:${DEMO_APP_PORT:-3001}}
     container_name: flagguard_web
     restart: unless-stopped
     ports:
       - "${FLAGGUARD_WEB_PORT:-3000}:3000"
     environment:
-      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:4000}
-      - NEXT_PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
-      - NEXT_PUBLIC_DEMO_APP_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:3001}
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:${FLAGGUARD_API_PORT:-4000}}
+      - NEXT_PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
+      - NEXT_PUBLIC_DEMO_APP_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:${DEMO_APP_PORT:-3001}}
     networks:
       - flagguard-net
     depends_on:
@@ -161,14 +161,19 @@ services:
       dockerfile: demo-app/Dockerfile
       args:
         - NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY=${NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY:-}
-        - NEXT_PUBLIC_FLAGSMITH_API_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
+        - NEXT_PUBLIC_FLAGSMITH_API_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
     container_name: flagguard_demo_app
     restart: unless-stopped
     ports:
       - "${DEMO_APP_PORT:-3001}:3001"
     environment:
       - NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY=${NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY}
-      - NEXT_PUBLIC_FLAGSMITH_API_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:8000/api/v1}
+      - NEXT_PUBLIC_FLAGSMITH_API_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
+      - PUBLIC_WEB_ORIGIN=${PUBLIC_WEB_ORIGIN:-http://localhost:${FLAGGUARD_WEB_PORT:-3000}}
+      - ALLOWED_FRAME_ANCESTORS=${ALLOWED_FRAME_ANCESTORS:-}
+      - FLAGGUARD_WEB_PORT=${FLAGGUARD_WEB_PORT:-3000}
+      - FLAGSMITH_PORT=${FLAGSMITH_PORT:-8000}
+      - DEMO_APP_PORT=${DEMO_APP_PORT:-3001}
     networks:
       - flagguard-net
     depends_on:

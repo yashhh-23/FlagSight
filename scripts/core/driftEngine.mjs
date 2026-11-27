@@ -6,6 +6,8 @@ import {
   calculateHealthScore,
   classifyFlags,
   matchesGitignore,
+  matchesGlob,
+  splitGlobsOutsideBraces,
   loadGitignorePatterns,
   generateCleanupSnippet,
 } from '../../packages/core/dist/index.js';
@@ -17,6 +19,8 @@ export {
   calculateHealthScore,
   classifyFlags,
   matchesGitignore,
+  matchesGlob,
+  splitGlobsOutsideBraces,
   loadGitignorePatterns,
   generateCleanupSnippet,
 };
@@ -48,10 +52,13 @@ export async function resolveProjectId({ apiUrl, adminToken, projectId }) {
     });
     if (!res.ok) {
       const errText = await res.text();
-      throw new Error(`Flagsmith API error (${res.status}) resolving project "${raw}": ${errText}`);
+      throw new Error(`Flagsmith API error (${res.status}) resolving project "${raw || 'default'}": ${errText}`);
     }
     const data = await res.json();
     const list = Array.isArray(data) ? data : (data?.results || []);
+    if (!raw && list.length > 0) {
+      return String(list[0].id);
+    }
     const match = list.find(
       (p) => String(p.id) === raw || (typeof p.name === 'string' && p.name.toLowerCase() === raw.toLowerCase())
     );
@@ -59,7 +66,7 @@ export async function resolveProjectId({ apiUrl, adminToken, projectId }) {
     nextUrl = !Array.isArray(data) && data?.next ? resolveNextPageUrl(data.next, apiUrl) : null;
   }
 
-  throw new Error(`Flagsmith project "${raw}" not found.`);
+  throw new Error(raw ? `Flagsmith project "${raw}" not found.` : 'No accessible Flagsmith projects found.');
 }
 
 /**
@@ -163,7 +170,14 @@ export async function fetchLiveFlags({ apiUrl, environmentKey }) {
 /**
  * Recursively scan directory for code files while respecting .gitignore and ignored dirs
  */
-export function scanDirectory(dir, fileList = [], rootDir = dir, gitignorePatterns = null, ignoredDirs = null) {
+export function scanDirectory(
+  dir,
+  fileList = [],
+  rootDir = dir,
+  gitignorePatterns = null,
+  ignoredDirs = null,
+  scanOptions = {}
+) {
   if (gitignorePatterns === null) {
     gitignorePatterns = loadGitignorePatterns(rootDir, fs);
   }
@@ -182,6 +196,14 @@ export function scanDirectory(dir, fileList = [], rootDir = dir, gitignorePatter
     ignoredDirs = new Set([...baseIgnored, ...customIgnored]);
   }
   const validExts = new Set(['.ts', '.tsx', '.js', '.jsx', '.py', '.vue', '.svelte']);
+  const bypassExtFilter = Boolean(
+    scanOptions?.bypassExtFilter ||
+      (Array.isArray(scanOptions?.includeGlobs) && scanOptions.includeGlobs.length > 0)
+  );
+  const binaryExts = new Set([
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.zip', '.tar', '.gz',
+    '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mp3', '.exe', '.dll', '.so', '.bin', '.lock',
+  ]);
 
   let entries;
   try {
@@ -201,11 +223,11 @@ export function scanDirectory(dir, fileList = [], rootDir = dir, gitignorePatter
 
     if (entry.isDirectory()) {
       if (!ignoredDirs.has(entry.name)) {
-        scanDirectory(fullPath, fileList, rootDir, gitignorePatterns, ignoredDirs);
+        scanDirectory(fullPath, fileList, rootDir, gitignorePatterns, ignoredDirs, scanOptions);
       }
     } else if (entry.isFile()) {
       const ext = path.extname(entry.name).toLowerCase();
-      if (validExts.has(ext)) {
+      if (bypassExtFilter ? !binaryExts.has(ext) : validExts.has(ext)) {
         fileList.push(fullPath);
       }
     }

@@ -14,9 +14,9 @@ inputs:
     description: 'Flagsmith Management API / Admin Token'
     required: true
   project-id:
-    description: 'Flagsmith Project ID or Name'
+    description: 'Flagsmith Project ID or Name (auto-selects first accessible project if omitted)'
     required: false
-    default: '1'
+    default: ''
   environment-key:
     description: 'Flagsmith Environment API Key'
     required: false
@@ -76,11 +76,13 @@ runs:
       with:
         node-version: '20'
 
-    - name: Build @flagsight/core
+    - name: Build @flagsight/core and AST Scanner/Cleanup Engine
       shell: bash
       working-directory: ${{ github.action_path }}
+      env:
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       run: |
-        npm ci --workspace=@flagsight/core && npm run build:core
+        npm ci --workspace=@flagsight/core --workspace=flagguard-api && npm run build:core && npm --workspace=flagguard-api run build
 
     - name: Run FlagDrift Guardian CI Audit
       id: scan

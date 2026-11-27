@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "build:core": "npm --workspace=@flagsight/core run build",
-    "test:api": "npm --workspace=flagguard-api test"
+    "test:api": "npm --workspace=flagguard-api test",
+    "seed": "node scripts/seed-flagsmith.mjs"
   }
 }

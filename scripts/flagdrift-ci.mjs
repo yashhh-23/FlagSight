@@ -13,11 +13,15 @@ import {
   fetchFlagsmithFeatures,
   fetchFlagsmithTags,
   fetchLiveFlags,
+  resolveProjectId,
   parseAndValidateRemoteRepoUrl,
   scanDirectory,
   extractFlagsFromFiles,
   classifyFlags,
   calculateHealthScore,
+  matchesGitignore,
+  matchesGlob,
+  splitGlobsOutsideBraces,
 } from './core/driftEngine.mjs';
 
 // Parse CLI arguments & environment variables
@@ -32,19 +36,13 @@ function getArg(name, envName, defaultValue = '') {
 
 const apiUrl = (getArg('api-url', 'FLAGSMITH_API_URL', 'http://localhost:8000/api/v1')).replace(/\/$/, '');
 const adminToken = getArg('admin-token', 'FLAGSMITH_ADMIN_TOKEN', '');
-const projectId = getArg('project-id', 'PROJECT_ID', '1');
+const projectId = getArg('project-id', 'PROJECT_ID', '');
 const environmentKey = getArg('environment-key', 'ENVIRONMENT_KEY', '');
 const targetPath = getArg('target-path', 'TARGET_PATH', '.');
 const targetBranch = getArg('branch', 'TARGET_BRANCH', '');
 const staleDaysThreshold = Number(getArg('stale-days', 'STALE_DAYS_THRESHOLD', '30'));
-const includeGlobs = (getArg('include-globs', 'INCLUDE_GLOBS', ''))
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
-const excludeGlobs = (getArg('exclude-globs', 'EXCLUDE_GLOBS', ''))
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
+const includeGlobs = splitGlobsOutsideBraces(getArg('include-globs', 'INCLUDE_GLOBS', ''));
+const excludeGlobs = splitGlobsOutsideBraces(getArg('exclude-globs', 'EXCLUDE_GLOBS', ''));
 const protectedTags = (getArg('protected-tags', 'PROTECTED_TAGS', 'permanent,protected'))
   .split(',')
   .map((s) => s.trim().toLowerCase())
@@ -57,7 +55,7 @@ console.log('🛡️  FlagGuard Studio: FlagDrift Guardian CI Engine');
 console.log('====================================================');
 console.log(`📡 Flagsmith API:    ${apiUrl}`);
 console.log(`📁 Target Scan Path: ${path.resolve(targetPath)}`);
-console.log(`🎯 Project ID:       ${projectId}`);
+console.log(`🎯 Project ID:       ${projectId || 'Auto-detect first accessible project'}`);
 console.log(`⏳ Stale Threshold:  ${staleDaysThreshold} days`);
 console.log(`🚫 Fail on Zombie:   ${failOnZombie}`);
 console.log('====================================================');
@@ -96,9 +94,10 @@ function resolvePrNumber() {
 
 async function main() {
   try {
+    const resolvedProjectId = await resolveProjectId({ apiUrl, adminToken, projectId });
     const [flagsmithFeatures, projectTags, liveFlags] = await Promise.all([
-      fetchFlagsmithFeatures({ apiUrl, adminToken, projectId }),
-      fetchFlagsmithTags({ apiUrl, adminToken, projectId }),
+      fetchFlagsmithFeatures({ apiUrl, adminToken, projectId: resolvedProjectId }),
+      fetchFlagsmithTags({ apiUrl, adminToken, projectId: resolvedProjectId }),
       fetchLiveFlags({ apiUrl, environmentKey }),
     ]);
 
@@ -153,24 +152,75 @@ async function main() {
     }
 
     try {
-      let files = scanDirectory(resolvedRoot);
+      let files = scanDirectory(resolvedRoot, [], resolvedRoot, null, null, { includeGlobs });
       if (includeGlobs.length > 0) {
         files = files.filter((f) => {
           const rel = path.relative(resolvedRoot, f).replace(/\\/g, '/');
-          return includeGlobs.some((g) => matchesGitignore(rel, [g]));
+          return includeGlobs.some((g) => matchesGlob(rel, g));
         });
       }
       if (excludeGlobs.length > 0) {
         files = files.filter((f) => {
           const rel = path.relative(resolvedRoot, f).replace(/\\/g, '/');
-          return !matchesGitignore(rel, excludeGlobs);
+          return !excludeGlobs.some((g) => matchesGlob(rel, g) || matchesGitignore(rel, [g]));
         });
       }
-      const { codeFlags, dynamicRefs } = extractFlagsFromFiles(files, resolvedRoot);
+      let codeFlags = new Map();
+      let dynamicRefs = [];
+
+      let TsAstScannerClass = null;
+      try {
+        const astScannerMod = await import('../flagguard-api/dist/src/services/scanners/tsAstScanner.js');
+        if (typeof astScannerMod.TsAstScanner === 'function') {
+          TsAstScannerClass = astScannerMod.TsAstScanner;
+        }
+      } catch {
+        // Fallback to regex/pattern scanner if flagguard-api is not built
+      }
+
+      if (TsAstScannerClass) {
+        const astScanner = new TsAstScannerClass();
+        const nonAstFiles = [];
+        for (const filePath of files) {
+          if (astScanner.supports(filePath)) {
+            try {
+              const content = fs.readFileSync(filePath, 'utf-8');
+              const relPath = path.relative(resolvedRoot, filePath).replace(/\\/g, '/');
+              const out = astScanner.scan(filePath, relPath, content);
+              for (const ref of out.references || []) {
+                const existing = codeFlags.get(ref.flagKey) || [];
+                existing.push(ref);
+                codeFlags.set(ref.flagKey, existing);
+              }
+              if (out.dynamicReferences?.length) {
+                dynamicRefs.push(...out.dynamicReferences);
+              }
+            } catch {
+              // Skip unreadable file
+            }
+          } else {
+            nonAstFiles.push(filePath);
+          }
+        }
+        if (nonAstFiles.length > 0) {
+          const extra = extractFlagsFromFiles(nonAstFiles, resolvedRoot);
+          for (const [k, refs] of extra.codeFlags.entries()) {
+            const existing = codeFlags.get(k) || [];
+            existing.push(...refs);
+            codeFlags.set(k, existing);
+          }
+          dynamicRefs.push(...extra.dynamicRefs);
+        }
+      } else {
+        const extracted = extractFlagsFromFiles(files, resolvedRoot);
+        codeFlags = extracted.codeFlags;
+        dynamicRefs = extracted.dynamicRefs;
+      }
       const { zombies, stales, unused, healthy } = classifyFlags({
         codeFlags,
         featureMap,
         liveStateMap,
+        projectId: resolvedProjectId,
         staleDaysThreshold,
         protectedTags,
       });
