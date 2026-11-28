@@ -242,7 +242,7 @@ export class FlagsmithClientService {
       }
     }
 
-    if (this.cacheEnabled) {
+    if (this.cacheEnabled && FlagsmithClientService.CACHE_TTL_MS > 0) {
       if (FlagsmithClientService.responseCache.size > 200) {
         FlagsmithClientService.responseCache.clear();
       }

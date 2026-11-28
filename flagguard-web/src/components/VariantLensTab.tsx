@@ -6,6 +6,7 @@ import {
   RefreshCw, 
   Monitor, 
   Smartphone, 
+  Tablet,
   ShieldAlert, 
   ShieldCheck, 
   AlertTriangle, 
@@ -44,7 +45,7 @@ interface VariantLensTabProps {
   }>;
   selectedFeature: string;
   setSelectedFeature: (feature: string) => void;
-  onRunAudit: (viewport?: 'desktop' | 'mobile', simulation?: IdentitySimulationPayload) => void;
+  onRunAudit: (viewport?: 'desktop' | 'mobile' | 'tablet', simulation?: IdentitySimulationPayload) => void;
   isAuditing: boolean;
   auditResults: VariantLensScanResult | null;
   segments?: Array<{ id: number; name: string; description?: string; rules?: any[] }>;
@@ -123,7 +124,7 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
   selectedEnv = null,
   defaultSimulationIdentifier = 'flagsight-simulator',
 }) => {
-  const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
+  const [viewport, setViewport] = useState<'desktop' | 'mobile' | 'tablet'>('desktop');
   const [evaluationMode, setEvaluationMode] = useState<'flagsmith' | 'override'>(
     selectedEnv ? 'flagsmith' : 'override'
   );
@@ -279,6 +280,17 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
               >
                 <Monitor className="h-3.5 w-3.5" />
                 <span>Desktop</span>
+              </button>
+              <button
+                onClick={() => setViewport('tablet')}
+                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-md font-medium transition-colors ${
+                  viewport === 'tablet'
+                    ? 'bg-slate-800 text-white font-semibold shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Tablet className="h-3.5 w-3.5" />
+                <span>Tablet (768px)</span>
               </button>
               <button
                 onClick={() => setViewport('mobile')}
@@ -516,6 +528,11 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
                             <Smartphone className="h-3 w-3 text-cyan-400" />
                             <span>Mobile (375px)</span>
                           </>
+                        ) : report.viewport === 'tablet' ? (
+                          <>
+                            <Tablet className="h-3 w-3 text-cyan-400" />
+                            <span>Tablet (768px)</span>
+                          </>
                         ) : (
                           <>
                             <Monitor className="h-3 w-3 text-cyan-400" />
@@ -566,7 +583,11 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
                 {/* Viewport Frame */}
                 <div
                   className={`bg-slate-950 border border-slate-800 rounded-xl overflow-hidden shadow-inner transition-all duration-300 relative ${
-                    viewport === 'mobile' ? 'w-[375px] h-[580px]' : 'w-full h-[450px]'
+                    viewport === 'mobile'
+                      ? 'w-[375px] h-[580px]'
+                      : viewport === 'tablet'
+                        ? 'w-[768px] max-w-full h-[540px]'
+                        : 'w-full h-[450px]'
                   }`}
                 >
                   {showScreenshot && report?.screenshotBase64 ? (

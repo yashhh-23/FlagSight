@@ -694,7 +694,7 @@ export default function DashboardPage() {
 
   // Run VariantLens A11y Audit via async job queue + live SSE streaming
   const handleRunLensAudit = async (
-    auditViewport: 'desktop' | 'mobile' = 'desktop',
+    auditViewport: 'desktop' | 'mobile' | 'tablet' = 'desktop',
     identitySimulation?: IdentitySimulationPayload
   ) => {
     if (!selectedFeature) return;

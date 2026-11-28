@@ -305,14 +305,16 @@ export class VariantLensService {
             viewportDimensions,
             effectiveWcagTags
           );
-          if (this.reportCache.size > 50) {
-            const firstKey = this.reportCache.keys().next().value;
-            if (firstKey) this.reportCache.delete(firstKey);
+          if (this.REPORT_CACHE_TTL_MS > 0) {
+            if (this.reportCache.size > 50) {
+              const firstKey = this.reportCache.keys().next().value;
+              if (firstKey) this.reportCache.delete(firstKey);
+            }
+            this.reportCache.set(renderHash, {
+              report,
+              expiresAt: Date.now() + this.REPORT_CACHE_TTL_MS,
+            });
           }
-          this.reportCache.set(renderHash, {
-            report,
-            expiresAt: Date.now() + this.REPORT_CACHE_TTL_MS,
-          });
           return report;
         });
         inFlightByKey.set(renderHash, sharedPromise);
@@ -414,7 +416,7 @@ export class VariantLensService {
       context = await browser.newContext({
         viewport: viewportConfig,
         isMobile: viewport === 'mobile',
-        hasTouch: viewport === 'mobile',
+        hasTouch: viewport === 'mobile' || viewport === 'tablet',
         userAgent:
           viewport === 'mobile'
             ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1 (compatible; FlagGuardStudio/1.0; VariantLens)'
