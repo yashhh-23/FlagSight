@@ -3,13 +3,13 @@ import { jobQueue } from '../services/jobQueue';
 import { VariantLensService } from '../services/variantLens';
 import { DriftScannerService } from '../services/driftScanner';
 import { historyStore } from '../services/historyStore';
-import { validateDriftPayload, validateLensPayload, scanRateLimiter } from '../middleware/security';
+import { validateDriftPayload, validateLensPayload, scanRateLimiter, requireApiKey } from '../middleware/security';
 
 const router = Router();
 const lensService = new VariantLensService();
 
 // POST /api/jobs/lens - Enqueue async VariantLens scan (202 Accepted)
-router.post('/lens', scanRateLimiter, (req: Request, res: Response, next: NextFunction) => {
+router.post('/lens', requireApiKey, scanRateLimiter, (req: Request, res: Response, next: NextFunction) => {
   try {
     const payload = validateLensPayload(req.body);
     const callerOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
@@ -53,7 +53,7 @@ router.post('/lens', scanRateLimiter, (req: Request, res: Response, next: NextFu
 });
 
 // POST /api/jobs/drift - Enqueue async DriftScan job (202 Accepted)
-router.post('/drift', scanRateLimiter, (req: Request, res: Response, next: NextFunction) => {
+router.post('/drift', requireApiKey, scanRateLimiter, (req: Request, res: Response, next: NextFunction) => {
   try {
     const payload = validateDriftPayload(req.body);
     const apiUrl = req.headers['x-flagsmith-api-url'] as string | undefined;

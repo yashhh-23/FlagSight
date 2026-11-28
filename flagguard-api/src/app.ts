@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { config } from './config';
-import { securityHeaders, scanRateLimiter } from './middleware/security';
+import { securityHeaders, scanRateLimiter, requireApiKey } from './middleware/security';
 import healthRouter from './routes/health';
 import flagsmithRouter from './routes/flagsmith';
 import driftRouter from './routes/drift';
@@ -48,14 +48,14 @@ export function createApp(): express.Express {
     })
   );
 
-  // Mount API Routes (rate limiter applied on POST scan/job creation & webhooks, not GET SSE/poll)
+  // Mount API Routes (health and HMAC-verified webhooks first; requireApiKey on protected routes)
   app.use('/api/health', healthRouter);
-  app.use('/api/flagsmith', flagsmithRouter);
-  app.use('/api/audit/drift', scanRateLimiter, driftRouter);
-  app.use('/api/lens', scanRateLimiter, lensRouter);
-  app.use('/api/jobs', jobsRouter);
-  app.use('/api/history', historyRouter);
   app.use('/api/webhooks', scanRateLimiter, webhooksRouter);
+  app.use('/api/flagsmith', requireApiKey, flagsmithRouter);
+  app.use('/api/audit/drift', requireApiKey, scanRateLimiter, driftRouter);
+  app.use('/api/lens', requireApiKey, scanRateLimiter, lensRouter);
+  app.use('/api/jobs', jobsRouter);
+  app.use('/api/history', requireApiKey, historyRouter);
 
   // Global Error Handler
   app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

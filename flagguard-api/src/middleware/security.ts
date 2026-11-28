@@ -1,5 +1,28 @@
+import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import { config } from '../config';
+
+/**
+ * Shared API key authentication for FlagGuard Studio endpoints.
+ * Skipped in local dev / tests when FLAGGUARD_API_KEY is unset; fails closed (503) in production.
+ */
+export function requireApiKey(req: Request, res: Response, next: NextFunction) {
+  const expected = process.env.FLAGGUARD_API_KEY || config.flagguardApiKey;
+  if (!expected) {
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(503).json({ error: 'FLAGGUARD_API_KEY not configured' });
+    }
+    return next();
+  }
+  const provided = String(
+    req.headers['x-api-key'] || req.headers.authorization?.replace(/^Bearer\s+/i, '') || ''
+  );
+  const h = (s: string) => crypto.createHash('sha256').update(s).digest();
+  if (!crypto.timingSafeEqual(h(provided), h(expected))) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  next();
+}
 
 /**
  * Security headers middleware (equivalent to Helmet defaults for API responses)

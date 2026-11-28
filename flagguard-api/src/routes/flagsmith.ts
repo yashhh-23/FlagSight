@@ -102,6 +102,28 @@ router.get('/projects/:id/segments', async (req: Request, res: Response, next: N
 // POST /api/flagsmith/projects/:id/features/:featureId/archive
 router.post('/projects/:id/features/:featureId/archive', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const explicitToken = (req.headers['x-flagsmith-admin-token'] as string | undefined)?.trim();
+    if (!explicitToken && !config.allowServerTokenFallback) {
+      return res.status(401).json({
+        error: 'Explicit x-flagsmith-admin-token header is required for archive operations',
+      });
+    }
+
+    const confirm = typeof req.body?.confirm === 'string' ? req.body.confirm.trim() : '';
+    if (!confirm) {
+      return res.status(400).json({
+        error: 'Confirmation flag key ("confirm") is required in request body to archive a feature',
+      });
+    }
+    if (typeof req.body?.flagKey === 'string' && req.body.flagKey.trim() !== confirm) {
+      return res.status(400).json({ error: 'Confirmation flag key does not match target feature' });
+    }
+
+    const callerIp = req.ip || req.socket.remoteAddress || 'unknown';
+    console.info(
+      `[Flagsmith Write Audit] ARCHIVE feature=${req.params.featureId} confirm="${confirm}" project=${req.params.id} ip=${callerIp}`
+    );
+
     const client = getClient(req);
     const updated = await client.archiveFeature(req.params.id, req.params.featureId);
     res.json({ archived: true, feature: updated });
@@ -113,10 +135,23 @@ router.post('/projects/:id/features/:featureId/archive', async (req: Request, re
 // POST /api/flagsmith/projects/:id/features/:featureId/tags
 router.post('/projects/:id/features/:featureId/tags', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const explicitToken = (req.headers['x-flagsmith-admin-token'] as string | undefined)?.trim();
+    if (!explicitToken && !config.allowServerTokenFallback) {
+      return res.status(401).json({
+        error: 'Explicit x-flagsmith-admin-token header is required for tag operations',
+      });
+    }
+
     const tagLabel = typeof req.body?.tagLabel === 'string' ? req.body.tagLabel.trim() : '';
     if (!tagLabel) {
       return res.status(400).json({ error: 'tagLabel is required' });
     }
+
+    const callerIp = req.ip || req.socket.remoteAddress || 'unknown';
+    console.info(
+      `[Flagsmith Write Audit] TAG feature=${req.params.featureId} tag="${tagLabel}" project=${req.params.id} ip=${callerIp}`
+    );
+
     const client = getClient(req);
     const result = await client.tagFeature(req.params.id, req.params.featureId, tagLabel);
     res.json(result);

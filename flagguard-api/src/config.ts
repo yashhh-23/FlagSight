@@ -33,4 +33,6 @@ export const config = {
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean),
   scanRootDir: process.env.SCAN_ROOT_DIR || '',
+  flagguardApiKey: process.env.FLAGGUARD_API_KEY || '',
+  allowServerTokenFallback: process.env.ALLOW_SERVER_TOKEN_FALLBACK === 'true',
 };

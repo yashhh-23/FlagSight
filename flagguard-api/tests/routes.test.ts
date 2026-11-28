@@ -251,7 +251,12 @@ test('scanRateLimiter returns 429 after exceeding POST threshold while leaving G
 });
 
 test('POST /api/flagsmith/projects/:id/features/:featureId/tags rejects missing tagLabel with 400', async () => {
-  const res = await invokeApp('POST', '/api/flagsmith/projects/1/features/10/tags', {});
+  const res = await invokeApp(
+    'POST',
+    '/api/flagsmith/projects/1/features/10/tags',
+    {},
+    { 'x-flagsmith-admin-token': 'explicit-admin-tok' }
+  );
   assert.equal(res.status, 400);
 });
 
@@ -270,12 +275,22 @@ test('Flagsmith archive, tag, and identity evaluation routes delegate to Flagsmi
     traits: traits.map((tr) => ({ trait_key: tr.key, trait_value: tr.value, identifier })),
   }));
 
-  const archiveRes = await invokeApp('POST', '/api/flagsmith/projects/1/features/10/archive', {});
+  const archiveRes = await invokeApp(
+    'POST',
+    '/api/flagsmith/projects/1/features/10/archive',
+    { confirm: 'beta_ui', flagKey: 'beta_ui' },
+    { 'x-flagsmith-admin-token': 'explicit-admin-tok' }
+  );
   assert.equal(archiveRes.status, 200);
   assert.equal(archiveRes.json().archived, true);
   assert.equal(archiveRes.json().feature.is_archived, true);
 
-  const tagRes = await invokeApp('POST', '/api/flagsmith/projects/1/features/10/tags', { tagLabel: 'permanent' });
+  const tagRes = await invokeApp(
+    'POST',
+    '/api/flagsmith/projects/1/features/10/tags',
+    { tagLabel: 'permanent' },
+    { 'x-flagsmith-admin-token': 'explicit-admin-tok' }
+  );
   assert.equal(tagRes.status, 200);
   assert.equal(tagRes.json().tag.label, 'permanent');
 
@@ -373,5 +388,62 @@ test('POST /api/flagsmith/environments/:key/identities uses config.defaultSimula
   assert.equal(res.status, 200);
   assert.equal(capturedIdentifier, config.defaultSimulationIdentifier);
 });
+
+test('requireApiKey enforces FLAGGUARD_API_KEY (401 without key, 200 with key, /api/health remains open)', async () => {
+  const prevKey = process.env.FLAGGUARD_API_KEY;
+  process.env.FLAGGUARD_API_KEY = 'super-secret-api-key';
+  try {
+    const healthRes = await invokeApp('GET', '/api/health');
+    assert.equal(healthRes.status, 200);
+
+    const unauthRes = await invokeApp('GET', '/api/history');
+    assert.equal(unauthRes.status, 401);
+
+    const wrongRes = await invokeApp('GET', '/api/history', undefined, { 'x-api-key': 'wrong-key' });
+    assert.equal(wrongRes.status, 401);
+
+    const authHeaderRes = await invokeApp('GET', '/api/history', undefined, {
+      'x-api-key': 'super-secret-api-key',
+    });
+    assert.equal(authHeaderRes.status, 200);
+
+    const bearerRes = await invokeApp('GET', '/api/history', undefined, {
+      authorization: 'Bearer super-secret-api-key',
+    });
+    assert.equal(bearerRes.status, 200);
+  } finally {
+    if (prevKey === undefined) delete process.env.FLAGGUARD_API_KEY;
+    else process.env.FLAGGUARD_API_KEY = prevKey;
+  }
+});
+
+test('Write routes reject missing x-flagsmith-admin-token (401) and archive requires matching confirm (400)', async () => {
+  const unauthArchive = await invokeApp('POST', '/api/flagsmith/projects/1/features/10/archive', {
+    confirm: 'beta_ui',
+  });
+  assert.equal(unauthArchive.status, 401);
+
+  const unauthTag = await invokeApp('POST', '/api/flagsmith/projects/1/features/10/tags', {
+    tagLabel: 'permanent',
+  });
+  assert.equal(unauthTag.status, 401);
+
+  const missingConfirm = await invokeApp(
+    'POST',
+    '/api/flagsmith/projects/1/features/10/archive',
+    {},
+    { 'x-flagsmith-admin-token': 'explicit-admin-tok' }
+  );
+  assert.equal(missingConfirm.status, 400);
+
+  const mismatchConfirm = await invokeApp(
+    'POST',
+    '/api/flagsmith/projects/1/features/10/archive',
+    { confirm: 'other_flag', flagKey: 'beta_ui' },
+    { 'x-flagsmith-admin-token': 'explicit-admin-tok' }
+  );
+  assert.equal(mismatchConfirm.status, 400);
+});
+
 
 
