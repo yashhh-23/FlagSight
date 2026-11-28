@@ -12,6 +12,7 @@ import { Sparkles, Server, ExternalLink, Eye, AlertCircle, X } from 'lucide-reac
 const DEFAULT_FLAGSMITH_URL = process.env.NEXT_PUBLIC_FLAGSMITH_URL || 'http://localhost:8000/api/v1';
 const DEFAULT_BACKEND_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 const DEFAULT_TARGET_APP_URL = process.env.NEXT_PUBLIC_DEMO_APP_URL || 'http://localhost:3001';
+const DEFAULT_FLAGGUARD_API_KEY = process.env.NEXT_PUBLIC_FLAGGUARD_API_KEY || '';
 
 const getSafeExternalUrl = (rawUrl: string, stripApiV1 = false): string => {
   try {
@@ -187,6 +188,7 @@ export default function DashboardPage() {
   const [backendUrl, setBackendUrl] = useState<string>(DEFAULT_BACKEND_URL);
   const [targetAppUrl, setTargetAppUrl] = useState<string>(DEFAULT_TARGET_APP_URL);
   const [staleDaysThreshold, setStaleDaysThreshold] = useState<number>(30);
+  const [flagguardApiKey, setFlagguardApiKey] = useState<string>(DEFAULT_FLAGGUARD_API_KEY);
   const [isHydrated, setIsHydrated] = useState<boolean>(false);
 
   // Flagsmith metadata state
@@ -243,8 +245,12 @@ export default function DashboardPage() {
     if (trimmedToken) {
       headers['x-flagsmith-admin-token'] = trimmedToken;
     }
+    const trimmedApiKey = flagguardApiKey.trim();
+    if (trimmedApiKey) {
+      headers['x-api-key'] = trimmedApiKey;
+    }
     return headers;
-  }, [apiUrl, adminToken]);
+  }, [apiUrl, adminToken, flagguardApiKey]);
 
   // Hydrate all saved settings from localStorage once after mount (prevents SSR mismatch)
   useEffect(() => {
@@ -265,6 +271,9 @@ export default function DashboardPage() {
       if (savedStaleDays && !isNaN(Number(savedStaleDays))) {
         setStaleDaysThreshold(Number(savedStaleDays));
       }
+
+      const savedFgApiKey = localStorage.getItem('FLAGGUARD_API_KEY');
+      if (savedFgApiKey) setFlagguardApiKey(savedFgApiKey);
     }
     setIsHydrated(true);
   }, []);
@@ -290,6 +299,9 @@ export default function DashboardPage() {
       }
       if (aToken) {
         headers['x-flagsmith-admin-token'] = aToken;
+      }
+      if (flagguardApiKey.trim()) {
+        headers['x-api-key'] = flagguardApiKey.trim();
       }
 
       try {
@@ -360,17 +372,22 @@ export default function DashboardPage() {
     backendUrl: string;
     targetAppUrl: string;
     staleDaysThreshold: number;
+    flagguardApiKey?: string;
   }) => {
     const finalApiUrl = savedSettings ? savedSettings.apiUrl : apiUrl;
     const finalAdminToken = savedSettings ? savedSettings.adminToken : adminToken;
     const finalBackendUrl = savedSettings ? savedSettings.backendUrl : backendUrl;
     const finalTargetAppUrl = savedSettings ? savedSettings.targetAppUrl : targetAppUrl;
     const finalStaleDays = savedSettings ? savedSettings.staleDaysThreshold : staleDaysThreshold;
+    const finalFgApiKey = savedSettings && savedSettings.flagguardApiKey !== undefined
+      ? savedSettings.flagguardApiKey
+      : flagguardApiKey;
 
     const connectionChanged =
       finalApiUrl !== apiUrl ||
       finalAdminToken !== adminToken ||
-      finalBackendUrl !== backendUrl;
+      finalBackendUrl !== backendUrl ||
+      finalFgApiKey !== flagguardApiKey;
 
     if (savedSettings) {
       setApiUrl(finalApiUrl);
@@ -378,6 +395,7 @@ export default function DashboardPage() {
       setBackendUrl(finalBackendUrl);
       setTargetAppUrl(finalTargetAppUrl);
       setStaleDaysThreshold(finalStaleDays);
+      setFlagguardApiKey(finalFgApiKey);
     }
 
     if (typeof window !== 'undefined') {
@@ -385,6 +403,11 @@ export default function DashboardPage() {
         localStorage.setItem('FLAGSMITH_ADMIN_TOKEN', finalAdminToken.trim());
       } else {
         localStorage.removeItem('FLAGSMITH_ADMIN_TOKEN');
+      }
+      if (finalFgApiKey.trim()) {
+        localStorage.setItem('FLAGGUARD_API_KEY', finalFgApiKey.trim());
+      } else {
+        localStorage.removeItem('FLAGGUARD_API_KEY');
       }
       localStorage.setItem('FLAGSMITH_API_URL', finalApiUrl);
       localStorage.setItem('FLAGGUARD_API_URL', finalBackendUrl);
@@ -872,11 +895,11 @@ export default function DashboardPage() {
             selectedEnv={selectedEnv}
             historyEntries={historyEntries}
             permanentTagLabel={protectedTags[0] || 'permanent'}
-            onArchiveFeature={async (featureId) => {
+            onArchiveFeature={async (featureId, flagKey) => {
               if (!selectedProject) return;
               await axios.post(
                 `${backendUrl}/api/flagsmith/projects/${selectedProject}/features/${featureId}/archive`,
-                {},
+                { confirm: flagKey, flagKey },
                 { headers: getHeaders() }
               );
               await handleRunDriftScan();
@@ -920,6 +943,7 @@ export default function DashboardPage() {
         backendUrl={backendUrl}
         targetAppUrl={targetAppUrl}
         staleDaysThreshold={staleDaysThreshold}
+        flagguardApiKey={flagguardApiKey}
         onTestConnection={handleTestConnection}
         isTesting={isTestingConnection}
         connectionStatus={connectionStatus}

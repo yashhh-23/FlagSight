@@ -9,6 +9,7 @@ export interface SavedSettings {
   backendUrl: string;
   targetAppUrl: string;
   staleDaysThreshold: number;
+  flagguardApiKey?: string;
 }
 
 interface SettingsDrawerProps {
@@ -19,7 +20,8 @@ interface SettingsDrawerProps {
   backendUrl: string;
   targetAppUrl: string;
   staleDaysThreshold: number;
-  onTestConnection: (draftSettings?: { apiUrl: string; adminToken: string; backendUrl: string }) => void;
+  flagguardApiKey?: string;
+  onTestConnection: (draftSettings?: { apiUrl: string; adminToken: string; backendUrl: string; flagguardApiKey?: string }) => void;
   isTesting: boolean;
   connectionStatus: {
     tested: boolean;
@@ -38,6 +40,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   backendUrl,
   targetAppUrl,
   staleDaysThreshold,
+  flagguardApiKey = '',
   onTestConnection,
   isTesting,
   connectionStatus,
@@ -50,6 +53,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [draftBackendUrl, setDraftBackendUrl] = useState(backendUrl);
   const [draftTargetAppUrl, setDraftTargetAppUrl] = useState(targetAppUrl);
   const [draftStaleDays, setDraftStaleDays] = useState(String(staleDaysThreshold));
+  const [draftFlagguardApiKey, setDraftFlagguardApiKey] = useState(flagguardApiKey);
   const drawerRef = useRef<HTMLDivElement>(null);
   const wasOpenRef = useRef(false);
 
@@ -69,10 +73,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       setDraftBackendUrl(backendUrl);
       setDraftTargetAppUrl(targetAppUrl);
       setDraftStaleDays(String(staleDaysThreshold));
+      setDraftFlagguardApiKey(flagguardApiKey);
       onClearConnectionStatus?.();
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, apiUrl, adminToken, backendUrl, targetAppUrl, staleDaysThreshold, onClearConnectionStatus]);
+  }, [isOpen, apiUrl, adminToken, backendUrl, targetAppUrl, staleDaysThreshold, flagguardApiKey, onClearConnectionStatus]);
 
   const handleCancel = () => {
     setDraftApiUrl(apiUrl);
@@ -80,6 +85,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     setDraftBackendUrl(backendUrl);
     setDraftTargetAppUrl(targetAppUrl);
     setDraftStaleDays(String(staleDaysThreshold));
+    setDraftFlagguardApiKey(flagguardApiKey);
     onClearConnectionStatus?.();
     onClose();
   };
@@ -106,6 +112,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       backendUrl: draftBackendUrl.trim(),
       targetAppUrl: draftTargetAppUrl.trim(),
       staleDaysThreshold: clampedDays,
+      flagguardApiKey: draftFlagguardApiKey.trim(),
     };
     onSave(saved);
     onClose();
@@ -215,6 +222,25 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             <p className="text-[11px] text-slate-500">
               Backend service powering AST Drift Scans and Playwright audits.
             </p>
+          </div>
+
+          {/* FlagGuard API Key */}
+          <div className="space-y-1.5">
+            <label htmlFor="settings-flagguard-api-key" className="flex items-center space-x-1.5 font-medium text-slate-300">
+              <Key className="h-3.5 w-3.5 text-cyan-400" />
+              <span>FlagGuard API Key (optional)</span>
+            </label>
+            <input
+              id="settings-flagguard-api-key"
+              type="password"
+              value={draftFlagguardApiKey}
+              onChange={(e) => {
+                setDraftFlagguardApiKey(e.target.value);
+                onClearConnectionStatus?.();
+              }}
+              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500 font-mono"
+              placeholder="Matches FLAGGUARD_API_KEY on backend"
+            />
           </div>
 
           {/* Target App URL for VariantLens */}
