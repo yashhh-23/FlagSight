@@ -42,10 +42,10 @@ export class JobQueueService {
   private dedupeIndex = new Map<string, string>();
   private jobDedupeKeys = new Map<string, string>();
   private emitter = new EventEmitter();
-  private readonly MAX_JOBS = 50;
-  private readonly TTL_MS = 60 * 60 * 1000; // 1 hour
-  private readonly SCREENSHOT_TTL_MS = 10 * 60 * 1000; // 10 minutes
-  private readonly EVENT_HISTORY_PRUNE_MS = 60 * 1000; // 60s after completion
+  private readonly MAX_JOBS = config.jobQueueMaxJobs;
+  private readonly TTL_MS = config.jobTtlMs;
+  private readonly SCREENSHOT_TTL_MS = config.jobScreenshotTtlMs;
+  private readonly EVENT_HISTORY_PRUNE_MS = config.jobEventHistoryPruneMs;
 
   constructor() {
     this.emitter.setMaxListeners(50);

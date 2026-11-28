@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { DriftScanResult, ScanHistoryEntry, VariantLensScanResult } from '@flagsight/core';
+import { config } from '../config';
 
 export class HistoryStoreService {
   private readonly storePath: string;
@@ -11,7 +12,7 @@ export class HistoryStoreService {
   private diskLineCount = 0;
   private needsMigration = false;
 
-  constructor(storePath?: string, maxEntries = 200) {
+  constructor(storePath?: string, maxEntries = config.historyMaxEntries) {
     this.storePath = storePath || process.env.HISTORY_STORE_PATH || path.join(process.cwd(), 'data', 'history.json');
     this.maxEntries = maxEntries;
   }

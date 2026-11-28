@@ -58,7 +58,7 @@ export interface VariantAuditReport {
   url: string;
   passed: boolean;
   score: number;
-  viewport?: 'desktop' | 'mobile';
+  viewport?: 'desktop' | 'mobile' | 'tablet';
   violationsGrouped: {
     critical: ViolationDetail[];
     serious: ViolationDetail[];

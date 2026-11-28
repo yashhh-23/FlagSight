@@ -141,7 +141,7 @@ export function validateLensPayload(body: any) {
     err.status = 400;
     throw err;
   }
-  const { targetUrl, featureKey, variants, viewport, identitySimulation } = body;
+  const { targetUrl, featureKey, variants, viewport, viewportDimensions, wcagTags, identitySimulation } = body;
   if (!targetUrl || typeof targetUrl !== 'string') {
     const err: any = new Error('Missing or invalid required field: targetUrl');
     err.status = 400;
@@ -169,10 +169,44 @@ export function validateLensPayload(body: any) {
     err.status = 400;
     throw err;
   }
-  if (viewport !== undefined && viewport !== 'desktop' && viewport !== 'mobile') {
-    const err: any = new Error('Invalid viewport: must be "desktop" or "mobile"');
+  if (viewport !== undefined && viewport !== 'desktop' && viewport !== 'mobile' && viewport !== 'tablet') {
+    const err: any = new Error('Invalid viewport: must be "desktop", "mobile", or "tablet"');
     err.status = 400;
     throw err;
+  }
+  let normalizedDimensions: { width: number; height: number } | undefined;
+  if (viewportDimensions !== undefined) {
+    const w = Number(viewportDimensions?.width);
+    const h = Number(viewportDimensions?.height);
+    if (
+      !viewportDimensions ||
+      typeof viewportDimensions !== 'object' ||
+      !Number.isFinite(w) ||
+      !Number.isFinite(h) ||
+      w < 240 ||
+      w > 3840 ||
+      h < 240 ||
+      h > 2160
+    ) {
+      const err: any = new Error('Invalid viewportDimensions: width must be 240..3840 and height must be 240..2160');
+      err.status = 400;
+      throw err;
+    }
+    normalizedDimensions = { width: Math.round(w), height: Math.round(h) };
+  }
+  let normalizedWcagTags: string[] | undefined;
+  if (wcagTags !== undefined) {
+    if (
+      !Array.isArray(wcagTags) ||
+      wcagTags.length === 0 ||
+      wcagTags.length > 20 ||
+      !wcagTags.every((t) => typeof t === 'string' && t.trim().length > 0)
+    ) {
+      const err: any = new Error('Invalid wcagTags: must be a non-empty array of up to 20 non-empty strings');
+      err.status = 400;
+      throw err;
+    }
+    normalizedWcagTags = wcagTags.map((t) => t.trim());
   }
   const normalizedSim =
     identitySimulation && typeof identitySimulation === 'object' && typeof identitySimulation.environmentKey === 'string'
@@ -191,7 +225,9 @@ export function validateLensPayload(body: any) {
     targetUrl,
     featureKey,
     variants,
-    viewport: viewport === 'mobile' ? ('mobile' as const) : ('desktop' as const),
+    viewport: viewport === 'mobile' ? ('mobile' as const) : viewport === 'tablet' ? ('tablet' as const) : ('desktop' as const),
+    ...(normalizedDimensions ? { viewportDimensions: normalizedDimensions } : {}),
+    ...(normalizedWcagTags ? { wcagTags: normalizedWcagTags } : {}),
     ...(normalizedSim ? { identitySimulation: normalizedSim } : {}),
   };
 }

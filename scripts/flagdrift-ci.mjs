@@ -41,7 +41,10 @@ const environmentKey = getArg('environment-key', 'ENVIRONMENT_KEY', '');
 const targetPath = getArg('target-path', 'TARGET_PATH', '.');
 const targetBranch = getArg('branch', 'TARGET_BRANCH', '');
 const staleDaysThreshold = Number(getArg('stale-days', 'STALE_DAYS_THRESHOLD', '30'));
-const includeGlobs = splitGlobsOutsideBraces(getArg('include-globs', 'INCLUDE_GLOBS', ''));
+const includeGlobs = splitGlobsOutsideBraces(
+  getArg('include-globs', 'INCLUDE_GLOBS', process.env.DRIFT_DEFAULT_INCLUDE_GLOBS || '')
+);
+const gitCloneTimeoutMs = Math.max(1000, Number(process.env.GIT_CLONE_TIMEOUT_MS) || 45000);
 const excludeGlobs = splitGlobsOutsideBraces(getArg('exclude-globs', 'EXCLUDE_GLOBS', ''));
 const protectedTags = (getArg('protected-tags', 'PROTECTED_TAGS', 'permanent,protected'))
   .split(',')
@@ -137,7 +140,7 @@ async function main() {
           cloneArgs.push('--branch', branch);
         }
         cloneArgs.push('--', cloneUrl, tempDirToClean);
-        execFileSync('git', cloneArgs, { timeout: 45000 });
+        execFileSync('git', cloneArgs, { timeout: gitCloneTimeoutMs });
         resolvedRoot = tempDirToClean;
       } catch (cloneErr) {
         try {

@@ -15,11 +15,11 @@ export function createApp(): express.Express {
 
   app.use(securityHeaders);
 
+  const isProd = process.env.NODE_ENV === 'production';
   const allowedOrigins = new Set(
     [
       config.publicWebOrigin,
-      'http://localhost:3000',
-      'http://127.0.0.1:3000',
+      ...(!isProd ? ['http://localhost:3000', 'http://127.0.0.1:3000'] : []),
       ...(process.env.CORS_ALLOWED_ORIGINS || '')
         .split(',')
         .map((s) => s.trim())

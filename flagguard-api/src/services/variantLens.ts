@@ -20,7 +20,9 @@ export interface VariantScanInput {
   targetUrl: string;
   featureKey: string;
   variants: string[];
-  viewport?: 'desktop' | 'mobile';
+  viewport?: 'desktop' | 'mobile' | 'tablet';
+  viewportDimensions?: { width: number; height: number };
+  wcagTags?: string[];
   callerOrigin?: string;
   identitySimulation?: IdentitySimulationConfig;
   onVariantComplete?: (report: VariantAuditReport, index: number, total: number) => void;
@@ -204,7 +206,7 @@ export const cleanupBrowser = async () => {
 
 export class VariantLensService {
   private readonly reportCache = new Map<string, { report: VariantAuditReport; expiresAt: number }>();
-  private readonly REPORT_CACHE_TTL_MS = 30_000;
+  private readonly REPORT_CACHE_TTL_MS = config.lensReportCacheTtlMs;
 
   async runAudit(input: VariantScanInput): Promise<VariantLensScanResult> {
     const {
@@ -212,6 +214,8 @@ export class VariantLensService {
       featureKey,
       variants,
       viewport = 'desktop',
+      viewportDimensions,
+      wcagTags,
       callerOrigin,
       identitySimulation,
       onVariantComplete,
@@ -268,13 +272,16 @@ export class VariantLensService {
     const reports: VariantAuditReport[] = [];
     const inFlightByKey = new Map<string, Promise<VariantAuditReport>>();
 
+    const effectiveWcagTags = wcagTags && wcagTags.length > 0 ? wcagTags : config.axeWcagTags;
+    const viewportKey = viewportDimensions ? `${viewportDimensions.width}x${viewportDimensions.height}` : viewport;
+
     // Process through global Playwright semaphore (max 2 Chromium contexts across entire process)
-    // Deduplicate identical (targetUrl, bundle, viewport) renders within the same run and short-TTL cache
+    // Deduplicate identical (targetUrl, bundle, viewport, wcagTags) renders within the same run and short-TTL cache
     const variantPromises = variants.map((variant, idx) => {
       const bundle = bundleOverrides?.get(variant);
       const renderKeyPayload = bundle
-        ? `${targetUrl}|${viewport}|origin:${callerOrigin || ''}|bundle:${JSON.stringify(bundle)}`
-        : `${targetUrl}|${viewport}|origin:${callerOrigin || ''}|flag:${featureKey}=${variant}`;
+        ? `${targetUrl}|${viewportKey}|tags:${effectiveWcagTags.join(',')}|origin:${callerOrigin || ''}|bundle:${JSON.stringify(bundle)}`
+        : `${targetUrl}|${viewportKey}|tags:${effectiveWcagTags.join(',')}|origin:${callerOrigin || ''}|flag:${featureKey}=${variant}`;
       const renderHash = crypto.createHash('sha256').update(renderKeyPayload).digest('hex');
 
       const cached = this.reportCache.get(renderHash);
@@ -294,7 +301,9 @@ export class VariantLensService {
             variant,
             viewport,
             callerOrigin,
-            bundle
+            bundle,
+            viewportDimensions,
+            effectiveWcagTags
           );
           if (this.reportCache.size > 50) {
             const firstKey = this.reportCache.keys().next().value;
@@ -335,9 +344,11 @@ export class VariantLensService {
     targetUrl: string,
     featureKey: string,
     variant: string,
-    viewport: 'desktop' | 'mobile' = 'desktop',
+    viewport: 'desktop' | 'mobile' | 'tablet' = 'desktop',
     callerOrigin?: string,
-    bundleOverride?: Record<string, { enabled: boolean; value: any }>
+    bundleOverride?: Record<string, { enabled: boolean; value: any }>,
+    viewportDimensions?: { width: number; height: number },
+    wcagTags: string[] = config.axeWcagTags
   ): Promise<VariantAuditReport> {
     let bundleTooLargeForUrl = false;
     // Preserve public URL (for browser iframes / open-tab links) separate from internal Docker Playwright URL
@@ -393,9 +404,12 @@ export class VariantLensService {
     try {
       // Create isolated browser context with requested viewport
       const viewportConfig =
-        viewport === 'mobile'
-          ? { width: 375, height: 667 }
-          : { width: 1280, height: 800 };
+        viewportDimensions ||
+        (viewport === 'mobile'
+          ? config.lensMobileViewport
+          : viewport === 'tablet'
+            ? config.lensTabletViewport
+            : config.lensDesktopViewport);
 
       context = await browser.newContext({
         viewport: viewportConfig,
@@ -426,12 +440,12 @@ export class VariantLensService {
         uncaughtExceptions.push(err.message);
       });
 
-      // Navigate once using 'load' (max 12s), then settle up to 3s for networkidle without reloading
+      // Navigate once using 'load', then settle for networkidle without reloading
       const response = await page.goto(internalNavUrl, {
         waitUntil: 'load',
-        timeout: 12000,
+        timeout: config.lensNavTimeoutMs,
       });
-      await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {
+      await page.waitForLoadState('networkidle', { timeout: config.lensIdleTimeoutMs }).catch(() => {
         // Proceed if long-lived background connections remain active
       });
 
@@ -484,16 +498,16 @@ export class VariantLensService {
       }
 
       // Wait for dynamic hydration / network idle (avoids fixed sleep on fast pages)
-      await page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
+      await page.waitForLoadState('networkidle', { timeout: config.lensHydrationIdleTimeoutMs }).catch(() => {});
 
-      // Inject and execute scoped axe-core accessibility audit (WCAG 2.0/2.1 Level A & AA)
-      const axeBuilder = new AxeBuilder({ page: page as any }).withTags(['wcag2a', 'wcag2aa']);
+      // Inject and execute scoped axe-core accessibility audit
+      const axeBuilder = new AxeBuilder({ page: page as any }).withTags(wcagTags);
       const axeResults = await axeBuilder.analyze();
 
       try {
         const screenshotBuffer = await page.screenshot({
           type: 'jpeg',
-          quality: 65,
+          quality: config.lensScreenshotQuality,
         });
         screenshotBase64 = `data:image/jpeg;base64,${screenshotBuffer.toString('base64')}`;
       } catch (screenshotErr) {

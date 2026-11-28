@@ -14,7 +14,11 @@ router.post('/lens', requireApiKey, scanRateLimiter, (req: Request, res: Respons
     const payload = validateLensPayload(req.body);
     const { callerOrigin, enrichedPayload } = enrichLensPayload(req, payload);
 
-    const dedupeKey = `lens:${enrichedPayload.targetUrl}:${enrichedPayload.featureKey}:${enrichedPayload.viewport}:${JSON.stringify(enrichedPayload.variants)}:${JSON.stringify(enrichedPayload.identitySimulation || null)}:${callerOrigin || ''}`;
+    const dimsKey = enrichedPayload.viewportDimensions
+      ? `${enrichedPayload.viewportDimensions.width}x${enrichedPayload.viewportDimensions.height}`
+      : '';
+    const tagsKey = enrichedPayload.wcagTags ? enrichedPayload.wcagTags.join(',') : '';
+    const dedupeKey = `lens:${enrichedPayload.targetUrl}:${enrichedPayload.featureKey}:${enrichedPayload.viewport}:${dimsKey}:${tagsKey}:${JSON.stringify(enrichedPayload.variants)}:${JSON.stringify(enrichedPayload.identitySimulation || null)}:${callerOrigin || ''}`;
     const { job, coalesced } = jobQueue.createOrCoalesceJob('lens', payload.variants.length, dedupeKey);
     if (!coalesced) {
       jobQueue.markRunning(job.id);

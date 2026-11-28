@@ -62,7 +62,7 @@ export class DriftScannerService {
       projectId,
       environmentKey,
       staleDaysThreshold = 30,
-      includeGlobs = ['**/*.{ts,tsx,js,jsx,py,vue,svelte}'],
+      includeGlobs = config.driftDefaultIncludeGlobs,
       excludeGlobs,
       customFlagMethods,
       customFlagReceivers,
@@ -422,7 +422,7 @@ export class DriftScannerService {
         }
         cloneArgs.push('--', cloneUrl, tempDir);
         await execFileAsync('git', cloneArgs, {
-          timeout: 45000,
+          timeout: config.gitCloneTimeoutMs,
         });
         return { scanRoot: tempDir, isTemporary: true };
       } catch (cloneErr: any) {

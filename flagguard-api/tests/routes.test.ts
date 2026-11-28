@@ -360,6 +360,26 @@ test('CORS allowlist allows localhost origins and blocks disallowed external ori
     origin: 'http://malicious-site.example',
   });
   assert.equal(disallowedRes.headers['access-control-allow-origin'], undefined);
+
+  const prevEnv = process.env.NODE_ENV;
+  const prevOrigin = config.publicWebOrigin;
+  try {
+    process.env.NODE_ENV = 'production';
+    config.publicWebOrigin = 'https://flagsight.example.com';
+
+    const prodAllowed = await invokeApp('GET', '/api/health', undefined, {
+      origin: 'https://flagsight.example.com',
+    });
+    assert.equal(prodAllowed.headers['access-control-allow-origin'], 'https://flagsight.example.com');
+
+    const prodLocalhostBlocked = await invokeApp('GET', '/api/health', undefined, {
+      origin: 'http://localhost:3000',
+    });
+    assert.equal(prodLocalhostBlocked.headers['access-control-allow-origin'], undefined);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+    config.publicWebOrigin = prevOrigin;
+  }
 });
 
 test('GET /api/health exposes protectedTags and defaultSimulationIdentifier', async () => {

@@ -118,7 +118,7 @@ export interface LiveFlagState {
 
 export class FlagsmithClientService {
   private static readonly responseCache = new Map<string, { data: any; expiresAt: number }>();
-  private static readonly CACHE_TTL_MS = 15_000;
+  private static readonly CACHE_TTL_MS = config.flagsmithCacheTtlMs;
 
   private client: AxiosInstance;
   private baseUrl: string;
@@ -142,7 +142,7 @@ export class FlagsmithClientService {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: formatFlagsmithAuthHeader(token) } : {}),
       },
-      timeout: 10000,
+      timeout: config.flagsmithHttpTimeoutMs,
     });
   }
 
@@ -313,7 +313,7 @@ export class FlagsmithClientService {
         headers: {
           'X-Environment-Key': environmentApiKey,
         },
-        timeout: 10000,
+        timeout: config.flagsmithHttpTimeoutMs,
       });
 
       const data = res.data;
@@ -449,7 +449,7 @@ export class FlagsmithClientService {
             'X-Environment-Key': environmentApiKey,
             'Content-Type': 'application/json',
           },
-          timeout: 10000,
+          timeout: config.flagsmithHttpTimeoutMs,
         }
       );
       return {

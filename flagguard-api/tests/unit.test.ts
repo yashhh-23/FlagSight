@@ -295,15 +295,49 @@ test('validateDriftPayload rejects path traversal and validateLensPayload enforc
     /Maximum 10 variants/i
   );
 
+  const tabletValidated = validateLensPayload({
+    targetUrl: 'http://localhost:3001',
+    featureKey: 'f1',
+    variants: ['true', 'false'],
+    viewport: 'tablet',
+    viewportDimensions: { width: 900, height: 1200 },
+    wcagTags: ['wcag2a', 'wcag2aa', 'wcag21aa'],
+  });
+  assert.equal(tabletValidated.viewport, 'tablet');
+  assert.deepEqual(tabletValidated.viewportDimensions, { width: 900, height: 1200 });
+  assert.deepEqual(tabletValidated.wcagTags, ['wcag2a', 'wcag2aa', 'wcag21aa']);
+
   assert.throws(
     () =>
       validateLensPayload({
         targetUrl: 'http://localhost:3001',
         featureKey: 'f1',
         variants: ['true', 'false'],
-        viewport: 'tablet',
+        viewport: 'smartwatch',
       }),
     /Invalid viewport/i
+  );
+
+  assert.throws(
+    () =>
+      validateLensPayload({
+        targetUrl: 'http://localhost:3001',
+        featureKey: 'f1',
+        variants: ['true', 'false'],
+        viewportDimensions: { width: 100, height: 500 },
+      }),
+    /Invalid viewportDimensions/i
+  );
+
+  assert.throws(
+    () =>
+      validateLensPayload({
+        targetUrl: 'http://localhost:3001',
+        featureKey: 'f1',
+        variants: ['true', 'false'],
+        wcagTags: [],
+      }),
+    /Invalid wcagTags/i
   );
 
   const valid = validateLensPayload({
