@@ -128,7 +128,8 @@ export class DriftScannerService {
       const latestAuditByFeature = new Map<string | number, { date: string; ms: number; author: string }>();
       const tokenRegex = /[a-zA-Z0-9_:-]+/g;
       for (const entry of auditLogs) {
-        const entryMs = Date.parse(entry.created_date);
+        const parsedMs = Date.parse(entry.created_date);
+        const entryMs = Number.isFinite(parsedMs) ? parsedMs : 0;
         const authorName = entry.author
           ? [entry.author.first_name, entry.author.last_name].filter(Boolean).join(' ') || entry.author.email || 'Unknown'
           : 'System';
@@ -148,7 +149,9 @@ export class DriftScannerService {
           tokenRegex.lastIndex = 0;
           let tokMatch: RegExpExecArray | null;
           while ((tokMatch = tokenRegex.exec(logText)) !== null) {
-            const matchedName = featureNameByLower.get(tokMatch[0].toLowerCase());
+            const rawTok = tokMatch[0].toLowerCase();
+            const matchedName =
+              featureNameByLower.get(rawTok) || featureNameByLower.get(rawTok.replace(/:+$/, ''));
             if (matchedName) {
               const prev = latestAuditByFeature.get(matchedName);
               if (!prev || entryMs > prev.ms) {

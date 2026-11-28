@@ -165,16 +165,19 @@ function computeLineOps(origLines: string[], nextLines: string[]): DiffOp[] {
       ops.push({ type: '-', line: origLines[prefix + i], origIdx: prefix + i });
     }
   } else {
-    // Myers' O((m+n)*D) diff with O(D^2) compact diagonal trace
+    // Myers' O((m+n)*D) diff with O(D^2) compact diagonal trace (capped at MAX_D to bound memory)
+    const MAX_D = 2000;
     const max = m + n;
-    const offset = max;
-    const v = new Int32Array(2 * max + 1);
+    const dLimit = Math.min(max, MAX_D);
+    const offset = dLimit;
+    const v = new Int32Array(2 * dLimit + 1);
     v.fill(-1);
     v[offset + 1] = 0;
     const trace: Int32Array[] = [];
-    let finalD = max;
+    let finalD = dLimit;
+    let found = false;
 
-    outer: for (let d = 0; d <= max; d++) {
+    outer: for (let d = 0; d <= dLimit; d++) {
       trace.push(v.slice(offset - d, offset + d + 1));
       for (let k = -d; k <= d; k += 2) {
         let x: number;
@@ -191,45 +194,59 @@ function computeLineOps(origLines: string[], nextLines: string[]): DiffOp[] {
         v[offset + k] = x;
         if (x >= m && y >= n) {
           finalD = d;
+          found = true;
           break outer;
         }
       }
     }
 
-    const getV = (d: number, k: number) => trace[d][k + d];
-    const reversedMiddle: DiffOp[] = [];
-    let x = m;
-    let y = n;
-
-    for (let d = finalD; d >= 0; d--) {
-      const k = x - y;
-      let prevK: number;
-      if (k === -d || (k !== d && getV(d, k - 1) < getV(d, k + 1))) {
-        prevK = k + 1;
-      } else {
-        prevK = k - 1;
+    if (!found) {
+      for (let i = 0; i < m; i++) {
+        ops.push({ type: '-', line: origLines[prefix + i], origIdx: prefix + i });
       }
-      const prevX = getV(d, prevK);
-      const prevY = prevX - prevK;
-
-      while (x > prevX && y > prevY) {
-        x--;
-        y--;
-        reversedMiddle.push({ type: ' ', line: origLines[prefix + x], origIdx: prefix + x, nextIdx: prefix + y });
+      for (let j = 0; j < n; j++) {
+        ops.push({ type: '+', line: nextLines[prefix + j], nextIdx: prefix + j });
       }
-      if (d > 0) {
+    } else {
+      const getV = (d: number, k: number) => trace[d][k + d];
+      const reversedMiddle: DiffOp[] = [];
+      let x = m;
+      let y = n;
+
+      for (let d = finalD; d > 0; d--) {
+        const k = x - y;
+        let prevK: number;
+        if (k === -d || (k !== d && getV(d, k - 1) < getV(d, k + 1))) {
+          prevK = k + 1;
+        } else {
+          prevK = k - 1;
+        }
+        const prevX = getV(d, prevK);
+        const prevY = prevX - prevK;
+
+        while (x > prevX && y > prevY) {
+          x--;
+          y--;
+          reversedMiddle.push({ type: ' ', line: origLines[prefix + x], origIdx: prefix + x, nextIdx: prefix + y });
+        }
         if (x === prevX) {
           reversedMiddle.push({ type: '+', line: nextLines[prefix + prevY], nextIdx: prefix + prevY });
         } else {
           reversedMiddle.push({ type: '-', line: origLines[prefix + prevX], origIdx: prefix + prevX });
         }
+        x = prevX;
+        y = prevY;
       }
-      x = prevX;
-      y = prevY;
-    }
 
-    for (let i = reversedMiddle.length - 1; i >= 0; i--) {
-      ops.push(reversedMiddle[i]);
+      while (x > 0 && y > 0) {
+        x--;
+        y--;
+        reversedMiddle.push({ type: ' ', line: origLines[prefix + x], origIdx: prefix + x, nextIdx: prefix + y });
+      }
+
+      for (let i = reversedMiddle.length - 1; i >= 0; i--) {
+        ops.push(reversedMiddle[i]);
+      }
     }
   }
 

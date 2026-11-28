@@ -42,6 +42,7 @@ export class JobQueueService {
   private emitter = new EventEmitter();
   private readonly MAX_JOBS = 50;
   private readonly TTL_MS = 60 * 60 * 1000; // 1 hour
+  private readonly SCREENSHOT_TTL_MS = 10 * 60 * 1000; // 10 minutes
   private readonly EVENT_HISTORY_PRUNE_MS = 60 * 1000; // 60s after completion
 
   constructor() {
@@ -133,10 +134,20 @@ export class JobQueueService {
   }
 
   subscribe(id: string, listener: (evt: JobEvent) => void): () => void {
-    // Replay past events so late subscribers do not miss earlier variant results
-    const past = this.eventHistory.get(id) || [];
-    for (const evt of past) {
-      listener(evt);
+    // Replay past events so late subscribers do not miss earlier variant results.
+    // If eventHistory was pruned (>60s after completion), synthesize a terminal event from job state.
+    const past = this.eventHistory.get(id);
+    if (past && past.length > 0) {
+      for (const evt of past) {
+        listener(evt);
+      }
+    } else {
+      const job = this.jobs.get(id);
+      if (job?.status === 'completed') {
+        listener({ event: 'completed', data: { result: job.result } });
+      } else if (job?.status === 'failed') {
+        listener({ event: 'failed', data: { error: job.error || 'Job failed' } });
+      }
     }
 
     const channel = `job:${id}`;
@@ -164,15 +175,26 @@ export class JobQueueService {
   }
 
   private evictOldJobs() {
-    const cutoff = Date.now() - this.TTL_MS;
+    const now = Date.now();
+    const cutoff = now - this.TTL_MS;
+    const screenshotCutoff = now - this.SCREENSHOT_TTL_MS;
     for (const [id, job] of this.jobs.entries()) {
-      if (new Date(job.updatedAt).getTime() < cutoff) {
+      const updatedMs = new Date(job.updatedAt).getTime();
+      if (updatedMs < cutoff) {
         this.jobs.delete(id);
         this.eventHistory.delete(id);
         const timer = this.pruneTimers.get(id);
         if (timer) {
           clearTimeout(timer);
           this.pruneTimers.delete(id);
+        }
+      } else if (
+        job.status === 'completed' &&
+        updatedMs < screenshotCutoff &&
+        Array.isArray((job.result as any)?.reports)
+      ) {
+        for (const report of (job.result as any).reports) {
+          if (report.screenshotBase64) report.screenshotBase64 = undefined;
         }
       }
     }

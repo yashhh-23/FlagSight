@@ -1173,6 +1173,65 @@ test('astCleanup handles negated ternary (!flag ? a : b) and preserves multi-dec
   assert.match(multiDeclDiff, /\{a\}/);
 });
 
+test('JobQueueService replays synthetic terminal event after eventHistory prune and strips stale screenshots', () => {
+  const queue = new JobQueueService();
+  const job = queue.createJob('lens', 1);
+  queue.completeJob(job.id, {
+    featureKey: 'checkout_theme',
+    targetUrl: 'http://localhost:3001',
+    timestamp: new Date().toISOString(),
+    reports: [{ variant: 'default', screenshotBase64: 'data:image/jpeg;base64,ABC' }],
+  });
+
+  // Simulate >60s prune of eventHistory
+  (queue as any).eventHistory.delete(job.id);
+  const replayed: any[] = [];
+  const unsub = queue.subscribe(job.id, (evt) => replayed.push(evt));
+  unsub();
+  assert.equal(replayed.length, 1);
+  assert.equal(replayed[0].event, 'completed');
+  assert.equal(replayed[0].data.result.featureKey, 'checkout_theme');
+
+  // Simulate >10 min old completed job triggering screenshot stripping on next job creation
+  job.updatedAt = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+  queue.createJob('drift', 1);
+  assert.equal((job.result as any).reports[0].screenshotBase64, undefined);
+});
+
+test('DriftScanner audit log tokenizer matches trailing colons and recovers from invalid dates', async (t) => {
+  t.mock.method(FlagsmithClientService.prototype, 'getFeatures', async () => [
+    { id: 1, name: 'checkout_theme', type: 'STANDARD', created_date: '2025-01-01T00:00:00Z', default_enabled: true, tags: [] },
+  ] as any);
+  t.mock.method(FlagsmithClientService.prototype, 'getProjectTags', async () => []);
+  t.mock.method(FlagsmithClientService.prototype, 'getEnvironments', async () => [
+    { id: 10, name: 'Development', api_key: 'dev-key' },
+  ]);
+  t.mock.method(FlagsmithClientService.prototype, 'getLiveFlags', async () => []);
+  t.mock.method(FlagsmithClientService.prototype, 'getEnvironmentFeatureStates', async () => []);
+  t.mock.method(FlagsmithClientService.prototype, 'getProjectAuditLogs', async () => [
+    { id: 1, created_date: 'not-a-date', log: 'Feature state updated for checkout_theme: enabled', related_object_type: 'FEATURE_STATE', related_object_id: 99, author: { first_name: 'Old', last_name: 'User' } },
+    { id: 2, created_date: '2026-01-15T10:00:00Z', log: 'Feature state updated for checkout_theme: enabled', related_object_type: 'FEATURE_STATE', related_object_id: 100, author: { first_name: 'Valid', last_name: 'Author' } },
+  ]);
+
+  const tmpRepo = fs.mkdtempSync(path.join(process.cwd(), '.tmp-audit-colon-'));
+  try {
+    fs.writeFileSync(path.join(tmpRepo, 'app.ts'), "flagsmith.hasFeature('checkout_theme');");
+    const scanner = new DriftScannerService('http://localhost:8000/api/v1', 'tok');
+    const res = await scanner.runScan({
+      projectId: '1',
+      environmentKey: 'dev-key',
+      repoPathOrUrl: tmpRepo,
+      staleDaysThreshold: 0,
+    });
+    const allMatched = [...res.healthy, ...res.stales];
+    assert.equal(allMatched[0].lastModifiedBy, 'Valid Author');
+    assert.equal(allMatched[0].lastModifiedDate, '2026-01-15T10:00:00Z');
+  } finally {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+
 
 
 
