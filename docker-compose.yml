@@ -107,8 +107,8 @@ services:
       - INTERNAL_FLAGSMITH_URL=${INTERNAL_FLAGSMITH_URL:-http://flagsmith:8000/api/v1}
       - PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
       - FLAGSMITH_ADMIN_TOKEN=${FLAGSMITH_ADMIN_TOKEN}
-      - FLAGGUARD_API_KEY=${FLAGGUARD_API_KEY:-}
-      - ALLOW_SERVER_TOKEN_FALLBACK=${ALLOW_SERVER_TOKEN_FALLBACK:-false}
+      - FLAGGUARD_API_KEY=${FLAGGUARD_API_KEY:-flagguard-local-dev-key}
+      - ALLOW_SERVER_TOKEN_FALLBACK=${ALLOW_SERVER_TOKEN_FALLBACK:-true}
       - DEMO_APP_URL=${DEMO_APP_INTERNAL_URL:-http://demo-app:3001}
       - DEMO_APP_PUBLIC_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:${DEMO_APP_PORT:-3001}}
       - PUBLIC_WEB_ORIGIN=${PUBLIC_WEB_ORIGIN:-http://localhost:${FLAGGUARD_WEB_PORT:-3000}}
@@ -140,15 +140,11 @@ services:
         - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:${FLAGGUARD_API_PORT:-4000}}
         - NEXT_PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
         - NEXT_PUBLIC_DEMO_APP_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:${DEMO_APP_PORT:-3001}}
+        - NEXT_PUBLIC_FLAGGUARD_API_KEY=${FLAGGUARD_API_KEY:-flagguard-local-dev-key}
     container_name: flagguard_web
     restart: unless-stopped
     ports:
       - "127.0.0.1:${FLAGGUARD_WEB_PORT:-3000}:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:${FLAGGUARD_API_PORT:-4000}}
-      - NEXT_PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
-      - NEXT_PUBLIC_DEMO_APP_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:${DEMO_APP_PORT:-3001}}
-      - NEXT_PUBLIC_FLAGGUARD_API_KEY=${FLAGGUARD_API_KEY:-}
     networks:
       - flagguard-net
     depends_on:
