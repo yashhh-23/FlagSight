@@ -69,6 +69,10 @@ export async function resolveProjectId({ apiUrl, adminToken, projectId }) {
       (p) => String(p.id) === raw || (typeof p.name === 'string' && p.name.toLowerCase() === raw.toLowerCase())
     );
     if (match) return String(match.id);
+    if (list.length > 0 && (!raw || raw === '1')) {
+      console.warn(`[DriftEngine] Target project "${raw}" not found in current organization; falling back to first accessible project "${list[0].name}" (ID: ${list[0].id}).`);
+      return String(list[0].id);
+    }
     nextUrl = !Array.isArray(data) && data?.next ? resolveNextPageUrl(data.next, apiUrl) : null;
   }
 

@@ -47,7 +47,7 @@ jobs:
         with:
           flagsmith-api-url: ${{ secrets.FLAGSMITH_API_URL || vars.FLAGSMITH_API_URL }}
           flagsmith-admin-token: ${{ secrets.FLAGSMITH_ADMIN_TOKEN }}
-          project-id: ${{ vars.FLAGSMITH_PROJECT_ID || '1' }}
+          project-id: ${{ vars.FLAGSMITH_PROJECT_ID || '' }}
           environment-key: ${{ vars.FLAGSMITH_ENVIRONMENT_KEY || secrets.FLAGSMITH_ENVIRONMENT_KEY || '' }}
           target-path: '.'
           stale-days-threshold: '30'
