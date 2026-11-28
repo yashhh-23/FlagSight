@@ -8,7 +8,7 @@ import { createApp } from '../src/app';
 import { jobQueue } from '../src/services/jobQueue';
 import { DriftScannerService } from '../src/services/driftScanner';
 import { FlagsmithClientService } from '../src/services/flagsmithClient';
-import { VariantLensService } from '../src/services/variantLens';
+import { VariantLensService, variantLensService } from '../src/services/variantLens';
 import { historyStore } from '../src/services/historyStore';
 import { config } from '../src/config';
 
@@ -443,6 +443,50 @@ test('Write routes reject missing x-flagsmith-admin-token (401) and archive requ
     { 'x-flagsmith-admin-token': 'explicit-admin-tok' }
   );
   assert.equal(mismatchConfirm.status, 400);
+});
+
+test('POST /api/jobs/lens includes callerOrigin in dedupeKey to prevent cross-origin job coalescing', async (t) => {
+  t.mock.method(variantLensService, 'runAudit', async () => new Promise(() => {}));
+
+  const payload = {
+    targetUrl: 'http://localhost:3001',
+    featureKey: 'checkout_theme',
+    variants: ['default', 'dark'],
+  };
+
+  const resOriginA = await invokeApp(
+    'POST',
+    '/api/jobs/lens',
+    payload,
+    { origin: 'http://localhost:3000' },
+    '10.10.99.1'
+  );
+  assert.equal(resOriginA.status, 202);
+  assert.equal(resOriginA.json().coalesced, false);
+
+  // Different origin should NOT coalesce
+  const resOriginB = await invokeApp(
+    'POST',
+    '/api/jobs/lens',
+    payload,
+    { origin: 'https://admin.example.com' },
+    '10.10.99.2'
+  );
+  assert.equal(resOriginB.status, 202);
+  assert.equal(resOriginB.json().coalesced, false);
+  assert.notEqual(resOriginB.json().jobId, resOriginA.json().jobId);
+
+  // Same origin SHOULD coalesce
+  const resOriginADup = await invokeApp(
+    'POST',
+    '/api/jobs/lens',
+    payload,
+    { origin: 'http://localhost:3000' },
+    '10.10.99.3'
+  );
+  assert.equal(resOriginADup.status, 202);
+  assert.equal(resOriginADup.json().coalesced, true);
+  assert.equal(resOriginADup.json().jobId, resOriginA.json().jobId);
 });
 
 
