@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Play, 
   RefreshCw, 
@@ -189,15 +189,23 @@ export const VariantLensTab: React.FC<VariantLensTabProps> = ({
     setForceScreenshotMode((prev) => ({ ...prev, [variant]: !currentShowScreenshot }));
   };
 
-  // Find audit report for a given variant (scoped to currently selected feature)
-  const getReport = (variant: string): VariantAuditReport | undefined => {
+  // Pre-index audit reports by variant in O(V) for O(1) lookup per rendered card
+  const reportsByVariant = useMemo(() => {
+    const map = new Map<string, VariantAuditReport>();
     if (!auditResults || auditResults.featureKey !== selectedFeature) {
-      return undefined;
+      return map;
     }
     if (isSimulation && isSimulationDismissed) {
-      return undefined;
+      return map;
     }
-    return auditResults.reports.find((r) => r.variant === variant);
+    for (const r of auditResults.reports) {
+      map.set(r.variant, r);
+    }
+    return map;
+  }, [auditResults, selectedFeature, isSimulation, isSimulationDismissed]);
+
+  const getReport = (variant: string): VariantAuditReport | undefined => {
+    return reportsByVariant.get(variant);
   };
 
   return (

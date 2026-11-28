@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { 
   FileCode, 
   Copy, 
@@ -134,14 +134,14 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
     scannedFilesCount: 0,
   };
 
-  const buildFeatureDeepLink = (featureId: number, backendUrl?: string) => {
+  const buildFeatureDeepLink = useCallback((featureId: number, backendUrl?: string) => {
     if (backendUrl) return backendUrl;
     if (!projId) return `${flagsmithBase}/projects`;
     return `${flagsmithBase}/project/${projId}/environment/${envId}/features?feature=${featureId}`;
-  };
+  }, [projId, envId, flagsmithBase]);
 
   // Compile unified items for the table with all occurrences preserved
-  const allItems = [
+  const allItems = useMemo(() => [
     ...(data?.zombies.map((z) => ({
       flagKey: z.flagKey,
       featureId: null as number | null,
@@ -212,27 +212,36 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
       tags: h.tags || [],
       isProtected: Boolean(h.isProtected),
     })) || []),
-  ];
+  ], [data, buildFeatureDeepLink]);
 
-  const filteredItems = allItems.filter((item) => {
-    if (filter === 'zombies') return item.type === 'zombie';
-    if (filter === 'stale') return item.type === 'stale';
-    if (filter === 'unused') return item.type === 'unused';
-    if (filter === 'healthy') return item.type === 'healthy';
-    return true;
-  }).filter((item) => {
-    if (!searchQuery) return true;
-    const q = searchQuery.toLowerCase();
-    const matchesKey = item.flagKey.toLowerCase().includes(q);
-    const matchesPrimaryLoc = item.location.toLowerCase().includes(q);
-    const matchesAnyOcc = item.occurrences?.some(
-      (occ) =>
-        occ.filePath.toLowerCase().includes(q) ||
-        String(occ.lineNumber).includes(q) ||
-        occ.lineContent.toLowerCase().includes(q)
-    );
-    return matchesKey || matchesPrimaryLoc || Boolean(matchesAnyOcc);
-  });
+  const filteredItems = useMemo(() => {
+    const q = searchQuery ? searchQuery.toLowerCase() : '';
+    return allItems.filter((item) => {
+      if (filter !== 'all') {
+        if (filter === 'zombies' && item.type !== 'zombie') return false;
+        if (filter === 'stale' && item.type !== 'stale') return false;
+        if (filter === 'unused' && item.type !== 'unused') return false;
+        if (filter === 'healthy' && item.type !== 'healthy') return false;
+      }
+      if (!q) return true;
+      if (item.flagKey.toLowerCase().includes(q) || item.location.toLowerCase().includes(q)) {
+        return true;
+      }
+      return Boolean(
+        item.occurrences?.some(
+          (occ) =>
+            occ.filePath.toLowerCase().includes(q) ||
+            String(occ.lineNumber).includes(q) ||
+            occ.lineContent.toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [allItems, filter, searchQuery]);
+
+  const recentDriftHistory = useMemo(
+    () => historyEntries.filter((h) => h.type === 'drift').slice(0, 6),
+    [historyEntries]
+  );
 
   return (
     <div className="space-y-6">
@@ -403,17 +412,14 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
       </div>
 
       {/* Recent Scan History Trend Strip */}
-      {historyEntries.filter((h) => h.type === 'drift').length > 0 && (
+      {recentDriftHistory.length > 0 && (
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center space-x-2 text-xs text-slate-300">
             <Clock className="h-3.5 w-3.5 text-emerald-400" />
             <span className="font-semibold">Recent Health Score Trend:</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {historyEntries
-              .filter((h) => h.type === 'drift')
-              .slice(0, 6)
-              .map((h) => (
+            {recentDriftHistory.map((h) => (
                 <span
                   key={h.id}
                   title={`Scanned at ${new Date(h.timestamp).toLocaleString()} (Zombies: ${h.zombieCount ?? 0}, Stale: ${h.staleCount ?? 0})`}
