@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, useDeferredValue } from 'react';
 import { 
   FileCode, 
   Copy, 
@@ -140,82 +140,105 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
     return `${flagsmithBase}/project/${projId}/environment/${envId}/features?feature=${featureId}`;
   }, [projId, envId, flagsmithBase]);
 
-  // Compile unified items for the table with all occurrences preserved
-  const allItems = useMemo(() => [
-    ...(data?.zombies.map((z) => ({
-      flagKey: z.flagKey,
-      featureId: null as number | null,
-      type: 'zombie' as const,
-      badge: 'Zombie Flag',
-      badgeColor: 'bg-red-500/10 text-red-400 border-red-500/30',
-      description: 'Referenced in code but deleted/missing in Flagsmith',
-      location: z.occurrences[0] ? `${z.occurrences[0].filePath}:${z.occurrences[0].lineNumber}` : 'Unknown',
-      occurrences: z.occurrences,
-      cleanupSnippet: z.cleanupPatch || z.cleanupSnippet,
-      hasAstPatch: Boolean(z.cleanupPatch),
-      deepLinkUrl: null as string | null,
-      ownerInfo: null as string | null,
-      tags: [] as string[],
-      isProtected: false,
-    })) || []),
-    ...(data?.stales.map((s) => ({
-      flagKey: s.flagKey,
-      featureId: s.featureId as number | null,
-      type: 'stale' as const,
-      badge: 'Stale Flag',
-      badgeColor: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
-      description: `Enabled for ${s.daysActive} days without modification`,
-      location: s.occurrences[0] ? `${s.occurrences[0].filePath}:${s.occurrences[0].lineNumber}` : 'Unknown',
-      occurrences: s.occurrences,
-      cleanupSnippet: `// [FlagGuard Cleanup] Remove permanently enabled flag "${s.flagKey}":\n// Found at: ${s.occurrences[0]?.filePath}:${s.occurrences[0]?.lineNumber}\n// Action: Promote feature branch and remove condition.`,
-      hasAstPatch: false,
-      deepLinkUrl: buildFeatureDeepLink(s.featureId, s.deepLinkUrl),
-      ownerInfo: s.lastModifiedBy
-        ? `Last modified by ${s.lastModifiedBy}${s.lastModifiedDate ? ` (${new Date(s.lastModifiedDate).toLocaleDateString()})` : ''}`
-        : null,
-      tags: s.tags || [],
-      isProtected: false,
-    })) || []),
-    ...(data?.unused.map((u) => ({
-      flagKey: u.flagKey,
-      featureId: u.featureId as number | null,
-      type: 'unused' as const,
-      badge: 'Unused in Code',
-      badgeColor: 'bg-blue-500/10 text-blue-400 border-blue-500/30',
-      description: 'Active in Flagsmith, but zero references exist in codebase',
-      location: 'No code occurrences',
-      occurrences: [] as CodeFlagReference[],
-      cleanupSnippet: `// [FlagGuard Cleanup] Flag "${u.flagKey}" is defined in Flagsmith but never wired in code.\n// Action: Delete from Flagsmith dashboard to clean up project config.`,
-      hasAstPatch: false,
-      deepLinkUrl: buildFeatureDeepLink(u.featureId, u.deepLinkUrl),
-      ownerInfo: u.lastModifiedBy ? `Owner: ${u.lastModifiedBy}` : null,
-      tags: u.tags || [],
-      isProtected: Boolean(u.isProtected),
-    })) || []),
-    ...(data?.healthy.map((h) => ({
-      flagKey: h.flagKey,
-      featureId: h.featureId as number | null,
-      type: 'healthy' as const,
-      badge: h.isProtected ? 'Protected / Permanent' : 'Healthy Flag',
-      badgeColor: h.isProtected
-        ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
-        : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
-      description: h.isProtected
-        ? `Excluded from stale penalties via protected/permanent tag (${h.type})`
-        : `Actively toggled and verified in Flagsmith (${h.type})`,
-      location: h.occurrences[0] ? `${h.occurrences[0].filePath}:${h.occurrences[0].lineNumber}` : 'Unknown',
-      occurrences: h.occurrences,
-      cleanupSnippet: `// Flag "${h.flagKey}" is active and healthy.`,
-      hasAstPatch: false,
-      deepLinkUrl: buildFeatureDeepLink(h.featureId),
-      ownerInfo: h.lastModifiedBy ? `Modified by ${h.lastModifiedBy}` : null,
-      tags: h.tags || [],
-      isProtected: Boolean(h.isProtected),
-    })) || []),
-  ], [data, buildFeatureDeepLink]);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  // Compile unified items for the table with precomputed lowercase search haystack
+  const allItems = useMemo(() => {
+    const withHaystack = <T extends { flagKey: string; location: string; occurrences: CodeFlagReference[] }>(item: T) => ({
+      ...item,
+      _searchHaystack: [
+        item.flagKey,
+        item.location,
+        ...item.occurrences.flatMap((o) => [o.filePath, String(o.lineNumber), o.lineContent]),
+      ]
+        .join('\0')
+        .toLowerCase(),
+    });
+
+    return [
+      ...(data?.zombies.map((z) =>
+        withHaystack({
+          flagKey: z.flagKey,
+          featureId: null as number | null,
+          type: 'zombie' as const,
+          badge: 'Zombie Flag',
+          badgeColor: 'bg-red-500/10 text-red-400 border-red-500/30',
+          description: 'Referenced in code but deleted/missing in Flagsmith',
+          location: z.occurrences[0] ? `${z.occurrences[0].filePath}:${z.occurrences[0].lineNumber}` : 'Unknown',
+          occurrences: z.occurrences,
+          cleanupSnippet: z.cleanupPatch || z.cleanupSnippet,
+          hasAstPatch: Boolean(z.cleanupPatch),
+          deepLinkUrl: null as string | null,
+          ownerInfo: null as string | null,
+          tags: [] as string[],
+          isProtected: false,
+        })
+      ) || []),
+      ...(data?.stales.map((s) =>
+        withHaystack({
+          flagKey: s.flagKey,
+          featureId: s.featureId as number | null,
+          type: 'stale' as const,
+          badge: 'Stale Flag',
+          badgeColor: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
+          description: `Enabled for ${s.daysActive} days without modification`,
+          location: s.occurrences[0] ? `${s.occurrences[0].filePath}:${s.occurrences[0].lineNumber}` : 'Unknown',
+          occurrences: s.occurrences,
+          cleanupSnippet: `// [FlagGuard Cleanup] Remove permanently enabled flag "${s.flagKey}":\n// Found at: ${s.occurrences[0]?.filePath}:${s.occurrences[0]?.lineNumber}\n// Action: Promote feature branch and remove condition.`,
+          hasAstPatch: false,
+          deepLinkUrl: buildFeatureDeepLink(s.featureId, s.deepLinkUrl),
+          ownerInfo: s.lastModifiedBy
+            ? `Last modified by ${s.lastModifiedBy}${s.lastModifiedDate ? ` (${new Date(s.lastModifiedDate).toLocaleDateString()})` : ''}`
+            : null,
+          tags: s.tags || [],
+          isProtected: false,
+        })
+      ) || []),
+      ...(data?.unused.map((u) =>
+        withHaystack({
+          flagKey: u.flagKey,
+          featureId: u.featureId as number | null,
+          type: 'unused' as const,
+          badge: 'Unused in Code',
+          badgeColor: 'bg-blue-500/10 text-blue-400 border-blue-500/30',
+          description: 'Active in Flagsmith, but zero references exist in codebase',
+          location: 'No code occurrences',
+          occurrences: [] as CodeFlagReference[],
+          cleanupSnippet: `// [FlagGuard Cleanup] Flag "${u.flagKey}" is defined in Flagsmith but never wired in code.\n// Action: Delete from Flagsmith dashboard to clean up project config.`,
+          hasAstPatch: false,
+          deepLinkUrl: buildFeatureDeepLink(u.featureId, u.deepLinkUrl),
+          ownerInfo: u.lastModifiedBy ? `Owner: ${u.lastModifiedBy}` : null,
+          tags: u.tags || [],
+          isProtected: Boolean(u.isProtected),
+        })
+      ) || []),
+      ...(data?.healthy.map((h) =>
+        withHaystack({
+          flagKey: h.flagKey,
+          featureId: h.featureId as number | null,
+          type: 'healthy' as const,
+          badge: h.isProtected ? 'Protected / Permanent' : 'Healthy Flag',
+          badgeColor: h.isProtected
+            ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
+            : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
+          description: h.isProtected
+            ? `Excluded from stale penalties via protected/permanent tag (${h.type})`
+            : `Actively toggled and verified in Flagsmith (${h.type})`,
+          location: h.occurrences[0] ? `${h.occurrences[0].filePath}:${h.occurrences[0].lineNumber}` : 'Unknown',
+          occurrences: h.occurrences,
+          cleanupSnippet: `// Flag "${h.flagKey}" is active and healthy.`,
+          hasAstPatch: false,
+          deepLinkUrl: buildFeatureDeepLink(h.featureId),
+          ownerInfo: h.lastModifiedBy ? `Modified by ${h.lastModifiedBy}` : null,
+          tags: h.tags || [],
+          isProtected: Boolean(h.isProtected),
+        })
+      ) || []),
+    ];
+  }, [data, buildFeatureDeepLink]);
 
   const filteredItems = useMemo(() => {
-    const q = searchQuery ? searchQuery.toLowerCase() : '';
+    const q = deferredSearchQuery ? deferredSearchQuery.toLowerCase() : '';
     return allItems.filter((item) => {
       if (filter !== 'all') {
         if (filter === 'zombies' && item.type !== 'zombie') return false;
@@ -223,20 +246,9 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
         if (filter === 'unused' && item.type !== 'unused') return false;
         if (filter === 'healthy' && item.type !== 'healthy') return false;
       }
-      if (!q) return true;
-      if (item.flagKey.toLowerCase().includes(q) || item.location.toLowerCase().includes(q)) {
-        return true;
-      }
-      return Boolean(
-        item.occurrences?.some(
-          (occ) =>
-            occ.filePath.toLowerCase().includes(q) ||
-            String(occ.lineNumber).includes(q) ||
-            occ.lineContent.toLowerCase().includes(q)
-        )
-      );
+      return !q || item._searchHaystack.includes(q);
     });
-  }, [allItems, filter, searchQuery]);
+  }, [allItems, filter, deferredSearchQuery]);
 
   const recentDriftHistory = useMemo(
     () => historyEntries.filter((h) => h.type === 'drift').slice(0, 6),

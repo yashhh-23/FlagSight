@@ -125,6 +125,7 @@ function subscribeToJob<T>({
     es.onerror = async () => {
       es.close();
       eventSourceRef.current = null;
+      let pollDelayMs = 1000;
       for (let attempt = 0; attempt < maxPollAttempts; attempt++) {
         if (controller.signal.aborted) {
           resolve();
@@ -164,7 +165,8 @@ function subscribeToJob<T>({
             return;
           }
         }
-        await new Promise((r) => setTimeout(r, 2000));
+        await new Promise((r) => setTimeout(r, pollDelayMs));
+        pollDelayMs = Math.min(8000, Math.round(pollDelayMs * 1.5));
       }
       controller.signal.removeEventListener('abort', onAbort);
       if (!controller.signal.aborted) {
