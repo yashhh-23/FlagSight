@@ -87,7 +87,7 @@ const adminToken = (
   dotEnv.FLAGSMITH_ADMIN_TOKEN ||
   ''
 ).trim();
-const targetProjectName = getArg('project', 'FlagGuard Storefront');
+const targetProjectName = getArg('project', 'FlagSight Storefront');
 
 if (!adminToken) {
   console.error('❌ FLAGSMITH_ADMIN_TOKEN is required (set in .env, environment, or pass --token <TOKEN>).');
