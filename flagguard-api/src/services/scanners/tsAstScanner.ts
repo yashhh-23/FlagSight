@@ -26,9 +26,40 @@ interface ScopeFrame {
   varRefs: Map<string, CodeFlagReference | null>;
 }
 
+interface CompiledAstConfig {
+  sdkMethods: Set<string>;
+  needles: string[];
+  baseReceivers: string[];
+}
+
 export class TsAstScanner implements LanguageScanner {
   readonly name = 'TypeScript/JavaScript AST Scanner';
   private readonly exts = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
+  private readonly configCache = new Map<string, CompiledAstConfig>();
+
+  private getCompiledConfig(customConfig?: ScannerCustomConfig): CompiledAstConfig {
+    const customMethods = customConfig?.customFlagMethods || [];
+    const customReceivers = customConfig?.customFlagReceivers || [];
+    const cacheKey = `${config.customFlagMethods.join(',')}|${customMethods.join(',')}|${config.customFlagReceivers.join(',')}|${customReceivers.join(',')}`;
+    let cached = this.configCache.get(cacheKey);
+    if (cached) return cached;
+
+    const sdkMethods = new Set([
+      ...DEFAULT_SDK_METHODS,
+      ...config.customFlagMethods,
+      ...customMethods,
+    ]);
+    const needles = Array.from(new Set([...sdkMethods, 'flagsmith', 'useFlags']));
+    const baseReceivers = [
+      ...DEFAULT_FLAGSMITH_RECEIVERS,
+      ...config.customFlagReceivers,
+      ...customReceivers.map((r) => r.trim().toLowerCase()).filter(Boolean),
+    ];
+    cached = { sdkMethods, needles, baseReceivers };
+    if (this.configCache.size > 32) this.configCache.clear();
+    this.configCache.set(cacheKey, cached);
+    return cached;
+  }
 
   supports(filePath: string): boolean {
     const idx = filePath.lastIndexOf('.');
@@ -44,11 +75,13 @@ export class TsAstScanner implements LanguageScanner {
     const references: CodeFlagReference[] = [];
     const dynamicReferences: DynamicReference[] = [];
 
-    const sdkMethods = new Set([
-      ...DEFAULT_SDK_METHODS,
-      ...config.customFlagMethods,
-      ...(customConfig?.customFlagMethods || []),
-    ]);
+    const compiledCfg = this.getCompiledConfig(customConfig);
+    // Cheap substring prefilter skips ts.createSourceFile() on files that cannot contain a flag call
+    if (!compiledCfg.needles.some((n) => content.includes(n))) {
+      return { references, dynamicReferences };
+    }
+
+    const sdkMethods = compiledCfg.sdkMethods;
 
     const scriptKind = filePath.endsWith('.tsx')
       ? ts.ScriptKind.TSX
@@ -59,21 +92,18 @@ export class TsAstScanner implements LanguageScanner {
       : ts.ScriptKind.JS;
 
     const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true, scriptKind);
-    const lines = content.split(/\r?\n/);
+    let lines: string[] | null = null;
 
     const getLineInfo = (node: ts.Node) => {
       const pos = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+      if (!lines) lines = content.split(/\r?\n/);
       const lineNumber = pos.line + 1;
       const lineContent = (lines[pos.line] || '').trim();
       return { lineNumber, lineContent };
     };
 
     // Detect Flagsmith/override imports so generic methods like form.getValue() don't cause false positives
-    const flagsmithIdentifiers = new Set<string>([
-      ...DEFAULT_FLAGSMITH_RECEIVERS,
-      ...config.customFlagReceivers,
-      ...(customConfig?.customFlagReceivers || []).map((r) => r.trim().toLowerCase()).filter(Boolean),
-    ]);
+    const flagsmithIdentifiers = new Set<string>(compiledCfg.baseReceivers);
     for (const stmt of sourceFile.statements) {
       if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
         const mod = stmt.moduleSpecifier.text.toLowerCase();

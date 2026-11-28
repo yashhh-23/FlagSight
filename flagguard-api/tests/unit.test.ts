@@ -335,7 +335,7 @@ test('JobQueueService evicts expired TTL jobs and oldest job at MAX_JOBS cap', (
   assert.ok(queue.getJob(createdIds[createdIds.length - 1]));
 });
 
-test('HistoryStoreService serializes parallel appends and caps at maxEntries without corruption', async () => {
+test('HistoryStoreService serializes parallel NDJSON appends, compacts, and caps at maxEntries', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'history-test-'));
   const storePath = path.join(tmpDir, 'history.json');
   const store = new HistoryStoreService(storePath, 10);
@@ -344,14 +344,39 @@ test('HistoryStoreService serializes parallel appends and caps at maxEntries wit
     Array.from({ length: 20 }, (_, i) => store.recordWebhookEvent(`EVENT_${i}`, i + 1))
   );
 
-  const raw = fs.readFileSync(storePath, 'utf-8');
-  const parsed = JSON.parse(raw);
-  assert.equal(Array.isArray(parsed), true);
-  assert.equal(parsed.length, 10);
-  assert.equal(parsed[0].event, 'EVENT_10');
-  assert.equal(parsed[9].event, 'EVENT_19');
+  // Verify compacted NDJSON on disk and tail-first in-memory read
+  const raw = fs.readFileSync(storePath, 'utf-8').trim();
+  const lines = raw.split(/\r?\n/).map((l) => JSON.parse(l));
+  assert.equal(lines.length, 10);
+  assert.equal(lines[0].event, 'EVENT_10');
+  assert.equal(lines[9].event, 'EVENT_19');
+
+  const history = store.getHistory(undefined, 10);
+  assert.equal(history.length, 10);
+  assert.equal(history[0].event, 'EVENT_19');
+  assert.equal(history[9].event, 'EVENT_10');
+
+  // Verify fresh instance reloads NDJSON cleanly
+  const reloaded = new HistoryStoreService(storePath, 10);
+  assert.equal(reloaded.getHistory(undefined, 10).length, 10);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('JobQueueService.createOrCoalesceJob coalesces duplicate running jobs', () => {
+  const queue = new JobQueueService();
+  const first = queue.createOrCoalesceJob('drift', 1, 'drift:1:dev:');
+  assert.equal(first.coalesced, false);
+  queue.markRunning(first.job.id);
+
+  const dup = queue.createOrCoalesceJob('drift', 1, 'drift:1:dev:');
+  assert.equal(dup.coalesced, true);
+  assert.equal(dup.job.id, first.job.id);
+
+  queue.completeJob(first.job.id, { ok: true });
+  const afterComplete = queue.createOrCoalesceJob('drift', 1, 'drift:1:dev:');
+  assert.equal(afterComplete.coalesced, false);
+  assert.notEqual(afterComplete.job.id, first.job.id);
 });
 
 test('FlagsmithClientService handles multi-page DRF pagination, project lookup, and 401/403 errors', async () => {

@@ -8,6 +8,7 @@ export class HistoryStoreService {
   private readonly maxEntries: number;
   private writeQueue: Promise<void> = Promise.resolve();
   private cache: ScanHistoryEntry[] | null = null;
+  private diskLineCount = 0;
 
   constructor(storePath?: string, maxEntries = 200) {
     this.storePath = storePath || process.env.HISTORY_STORE_PATH || path.join(process.cwd(), 'data', 'history.json');
@@ -19,31 +20,67 @@ export class HistoryStoreService {
     try {
       if (!fs.existsSync(this.storePath)) {
         this.cache = [];
+        this.diskLineCount = 0;
         return this.cache;
       }
-      const raw = fs.readFileSync(this.storePath, 'utf-8');
-      const parsed = JSON.parse(raw);
-      this.cache = Array.isArray(parsed) ? parsed.slice(-this.maxEntries) : [];
+      const raw = fs.readFileSync(this.storePath, 'utf-8').trim();
+      if (!raw) {
+        this.cache = [];
+        this.diskLineCount = 0;
+        return this.cache;
+      }
+      if (raw.startsWith('[')) {
+        const parsed = JSON.parse(raw);
+        const list = Array.isArray(parsed) ? parsed : [];
+        this.diskLineCount = list.length;
+        this.cache = list.slice(-this.maxEntries);
+        return this.cache;
+      }
+      const lines = raw.split(/\r?\n/);
+      const parsedEntries: ScanHistoryEntry[] = [];
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          parsedEntries.push(JSON.parse(trimmed));
+        } catch {
+          // Skip corrupted partial line safely
+        }
+      }
+      this.diskLineCount = parsedEntries.length;
+      this.cache = parsedEntries.slice(-this.maxEntries);
       return this.cache;
     } catch {
       this.cache = [];
+      this.diskLineCount = 0;
       return this.cache;
     }
   }
 
   private enqueueAppend(entry: ScanHistoryEntry): Promise<void> {
     this.writeQueue = this.writeQueue
-      .then(() => {
+      .then(async () => {
         const entries = this.ensureLoaded();
         entries.push(entry);
         if (entries.length > this.maxEntries) {
-          this.cache = entries.slice(-this.maxEntries);
+          entries.shift();
         }
+        this.diskLineCount++;
+
         const dir = path.dirname(this.storePath);
-        fs.mkdirSync(dir, { recursive: true });
-        const tmpPath = `${this.storePath}.${crypto.randomUUID()}.tmp`;
-        fs.writeFileSync(tmpPath, JSON.stringify(this.cache), 'utf-8');
-        fs.renameSync(tmpPath, this.storePath);
+        await fs.promises.mkdir(dir, { recursive: true });
+
+        if (this.diskLineCount >= this.maxEntries * 2) {
+          // Compact NDJSON file periodically when disk lines exceed 2x maxEntries
+          const tmpPath = `${this.storePath}.${crypto.randomUUID()}.tmp`;
+          const compacted = entries.map((e) => JSON.stringify(e)).join('\n') + '\n';
+          await fs.promises.writeFile(tmpPath, compacted, 'utf-8');
+          await fs.promises.rename(tmpPath, this.storePath);
+          this.diskLineCount = entries.length;
+        } else {
+          // O(1) append-only NDJSON write
+          await fs.promises.appendFile(this.storePath, `${JSON.stringify(entry)}\n`, 'utf-8');
+        }
       })
       .catch((err) => {
         console.warn('[HistoryStore] Failed to persist scan snapshot:', err);
@@ -88,11 +125,20 @@ export class HistoryStoreService {
   }
 
   getHistory(projectId?: string | number, limit = 20): ScanHistoryEntry[] {
-    let entries = this.ensureLoaded();
-    if (projectId !== undefined && projectId !== '') {
-      entries = entries.filter((e) => String(e.projectId) === String(projectId));
+    const entries = this.ensureLoaded();
+    const safeLimit = Math.max(1, Math.min(limit, 100));
+    const hasFilter = projectId !== undefined && projectId !== '';
+    const targetProject = hasFilter ? String(projectId) : '';
+    const result: ScanHistoryEntry[] = [];
+
+    // Iterate from the tail so we stop after collecting `safeLimit` items in O(limit)
+    for (let i = entries.length - 1; i >= 0 && result.length < safeLimit; i--) {
+      const entry = entries[i];
+      if (!hasFilter || String(entry.projectId) === targetProject) {
+        result.push(entry);
+      }
     }
-    return entries.slice(-Math.max(1, Math.min(limit, 100))).reverse();
+    return result;
   }
 }
 

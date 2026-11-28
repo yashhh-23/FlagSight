@@ -1,4 +1,5 @@
 import fs from 'fs';
+import crypto from 'crypto';
 import axios, { AxiosInstance, AxiosResponse } from 'axios';
 import { formatFlagsmithAuthHeader } from '@flagsight/core';
 import { config } from '../config';
@@ -46,6 +47,7 @@ export function resolveFlagsmithApiUrl(requestedUrl?: string): string {
 export interface FlagsmithConfig {
   apiUrl?: string;
   adminToken?: string;
+  enableCache?: boolean;
 }
 
 export interface FlagsmithFeature {
@@ -115,12 +117,24 @@ export interface LiveFlagState {
 }
 
 export class FlagsmithClientService {
+  private static readonly responseCache = new Map<string, { data: any; expiresAt: number }>();
+  private static readonly CACHE_TTL_MS = 15_000;
+
   private client: AxiosInstance;
   private baseUrl: string;
+  private tokenHash: string;
+  private cacheEnabled: boolean;
+
+  static clearCache() {
+    FlagsmithClientService.responseCache.clear();
+  }
 
   constructor(customConfig?: FlagsmithConfig) {
     this.baseUrl = resolveFlagsmithApiUrl(customConfig?.apiUrl);
     const token = customConfig?.adminToken || config.flagsmithAdminToken;
+    this.tokenHash = token ? crypto.createHash('sha256').update(token).digest('hex').slice(0, 16) : 'anon';
+    this.cacheEnabled =
+      customConfig?.enableCache !== undefined ? customConfig.enableCache : !process.env.NODE_TEST_CONTEXT;
 
     this.client = axios.create({
       baseURL: this.baseUrl,
@@ -167,8 +181,16 @@ export class FlagsmithClientService {
     throw new FlagsmithApiError(`${contextMessage}: ${detail}`, status, err.response?.data);
   }
 
-  // Generic cursor/page paginator across Flagsmith Management API resources
+  // Generic cursor/page paginator across Flagsmith Management API resources (with short-TTL cache)
   private async fetchAllPages<T>(initialEndpoint: string, maxPages = 50): Promise<T[]> {
+    const cacheKey = `${this.baseUrl}|${this.tokenHash}|${initialEndpoint}|${maxPages}`;
+    if (this.cacheEnabled) {
+      const cached = FlagsmithClientService.responseCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.data as T[];
+      }
+    }
+
     let results: T[] = [];
     let nextUrl: string | null = initialEndpoint;
     const visitedUrls = new Set<string>();
@@ -218,6 +240,16 @@ export class FlagsmithClientService {
       } else {
         nextUrl = null;
       }
+    }
+
+    if (this.cacheEnabled) {
+      if (FlagsmithClientService.responseCache.size > 200) {
+        FlagsmithClientService.responseCache.clear();
+      }
+      FlagsmithClientService.responseCache.set(cacheKey, {
+        data: results,
+        expiresAt: Date.now() + FlagsmithClientService.CACHE_TTL_MS,
+      });
     }
 
     return results;

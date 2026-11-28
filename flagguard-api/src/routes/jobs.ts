@@ -18,29 +18,33 @@ router.post('/lens', scanRateLimiter, (req: Request, res: Response, next: NextFu
       ? { ...payload, identitySimulation: { ...payload.identitySimulation, apiUrl } }
       : payload;
 
-    const job = jobQueue.createJob('lens', payload.variants.length);
-    jobQueue.markRunning(job.id);
+    const dedupeKey = `lens:${enrichedPayload.targetUrl}:${enrichedPayload.featureKey}:${enrichedPayload.viewport}:${JSON.stringify(enrichedPayload.variants)}:${JSON.stringify(enrichedPayload.identitySimulation || null)}`;
+    const { job, coalesced } = jobQueue.createOrCoalesceJob('lens', payload.variants.length, dedupeKey);
+    if (!coalesced) {
+      jobQueue.markRunning(job.id);
 
-    // Execute asynchronously in background
-    lensService
-      .runAudit({
-        ...enrichedPayload,
-        callerOrigin,
-        onVariantComplete: (report, idx, total) => {
-          jobQueue.emitVariantResult(job.id, report, idx, total);
-        },
-      })
-      .then((result) => {
-        historyStore.recordLensScan(result);
-        jobQueue.completeJob(job.id, result);
-      })
-      .catch((err: any) => {
-        jobQueue.failJob(job.id, err.message || 'VariantLens scan failed');
-      });
+      // Execute asynchronously in background
+      lensService
+        .runAudit({
+          ...enrichedPayload,
+          callerOrigin,
+          onVariantComplete: (report, idx, total) => {
+            jobQueue.emitVariantResult(job.id, report, idx, total);
+          },
+        })
+        .then((result) => {
+          historyStore.recordLensScan(result);
+          jobQueue.completeJob(job.id, result);
+        })
+        .catch((err: any) => {
+          jobQueue.failJob(job.id, err.message || 'VariantLens scan failed');
+        });
+    }
 
     res.status(202).json({
       jobId: job.id,
       status: job.status,
+      coalesced,
       streamUrl: `/api/jobs/${job.id}/stream`,
     });
   } catch (err) {
@@ -55,23 +59,27 @@ router.post('/drift', scanRateLimiter, (req: Request, res: Response, next: NextF
     const apiUrl = req.headers['x-flagsmith-api-url'] as string | undefined;
     const adminToken = req.headers['x-flagsmith-admin-token'] as string | undefined;
 
-    const job = jobQueue.createJob('drift', 1);
-    jobQueue.markRunning(job.id);
+    const dedupeKey = `drift:${payload.projectId}:${payload.environmentKey || ''}:${payload.repoPathOrUrl || ''}:${payload.staleDaysThreshold ?? ''}`;
+    const { job, coalesced } = jobQueue.createOrCoalesceJob('drift', 1, dedupeKey);
+    if (!coalesced) {
+      jobQueue.markRunning(job.id);
 
-    const scanner = new DriftScannerService(apiUrl, adminToken);
-    scanner
-      .runScan(payload)
-      .then((result) => {
-        historyStore.recordDriftScan(payload.projectId, result);
-        jobQueue.completeJob(job.id, result);
-      })
-      .catch((err: any) => {
-        jobQueue.failJob(job.id, err.message || 'Drift scan failed');
-      });
+      const scanner = new DriftScannerService(apiUrl, adminToken);
+      scanner
+        .runScan(payload)
+        .then((result) => {
+          historyStore.recordDriftScan(payload.projectId, result);
+          jobQueue.completeJob(job.id, result);
+        })
+        .catch((err: any) => {
+          jobQueue.failJob(job.id, err.message || 'Drift scan failed');
+        });
+    }
 
     res.status(202).json({
       jobId: job.id,
       status: job.status,
+      coalesced,
       streamUrl: `/api/jobs/${job.id}/stream`,
     });
   } catch (err) {

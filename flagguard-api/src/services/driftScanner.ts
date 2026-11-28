@@ -530,8 +530,9 @@ export class DriftScannerService {
       tasks.push({ absolutePath, relativePath, scanner });
     }
 
-    scannedFilesCount = tasks.length;
+    const MAX_SCAN_FILE_BYTES = 1024 * 1024; // 1 MB cap to skip minified/generated bundles
     const FILE_READ_CONCURRENCY = 16;
+    const YIELD_EVERY_N_FILES = 16;
     let nextIdx = 0;
 
     const worker = async () => {
@@ -540,6 +541,11 @@ export class DriftScannerService {
         const { absolutePath, relativePath, scanner } = tasks[idx];
         let rawContent = '';
         try {
+          const stat = await fs.promises.stat(absolutePath);
+          if (stat.size > MAX_SCAN_FILE_BYTES) {
+            continue;
+          }
+          scannedFilesCount++;
           rawContent = await fs.promises.readFile(absolutePath, 'utf-8');
         } catch {
           continue;
@@ -550,8 +556,13 @@ export class DriftScannerService {
           rawContent,
           scannerCustomConfig
         );
-        if (fileRefs.length > 0) references.push(...fileRefs);
-        if (fileDynRefs.length > 0) dynamicReferences.push(...fileDynRefs);
+        for (const r of fileRefs) references.push(r);
+        for (const d of fileDynRefs) dynamicReferences.push(d);
+
+        // Yield to event loop periodically so /health and SSE streams remain responsive
+        if ((idx + 1) % YIELD_EVERY_N_FILES === 0) {
+          await new Promise<void>((r) => setImmediate(r));
+        }
       }
     };
 

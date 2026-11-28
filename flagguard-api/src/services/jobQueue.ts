@@ -39,6 +39,8 @@ export class JobQueueService {
   private jobs = new Map<string, AsyncJobRecord>();
   private eventHistory = new Map<string, JobEvent[]>();
   private pruneTimers = new Map<string, NodeJS.Timeout>();
+  private dedupeIndex = new Map<string, string>();
+  private jobDedupeKeys = new Map<string, string>();
   private emitter = new EventEmitter();
   private readonly MAX_JOBS = 50;
   private readonly TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -47,6 +49,30 @@ export class JobQueueService {
 
   constructor() {
     this.emitter.setMaxListeners(50);
+  }
+
+  createOrCoalesceJob<T>(
+    type: 'lens' | 'drift',
+    total = 1,
+    dedupeKey?: string
+  ): { job: AsyncJobRecord<T>; coalesced: boolean } {
+    if (dedupeKey) {
+      const existingId = this.dedupeIndex.get(dedupeKey);
+      if (existingId) {
+        const existing = this.jobs.get(existingId);
+        if (existing && (existing.status === 'queued' || existing.status === 'running')) {
+          return { job: existing as AsyncJobRecord<T>, coalesced: true };
+        }
+        this.dedupeIndex.delete(dedupeKey);
+      }
+    }
+
+    const job = this.createJob<T>(type, total);
+    if (dedupeKey) {
+      this.dedupeIndex.set(dedupeKey, job.id);
+      this.jobDedupeKeys.set(job.id, dedupeKey);
+    }
+    return { job, coalesced: false };
   }
 
   createJob<T>(type: 'lens' | 'drift', total = 1): AsyncJobRecord<T> {
@@ -119,6 +145,7 @@ export class JobQueueService {
     }
 
     this.publish(id, { event: 'completed', data: { result } });
+    this.releaseDedupeKey(id);
     this.scheduleEventHistoryPrune(id);
   }
 
@@ -130,6 +157,7 @@ export class JobQueueService {
     job.partialReports = undefined;
     job.updatedAt = new Date().toISOString();
     this.publish(id, { event: 'failed', data: { error } });
+    this.releaseDedupeKey(id);
     this.scheduleEventHistoryPrune(id);
   }
 
@@ -161,6 +189,16 @@ export class JobQueueService {
     const hist = this.eventHistory.get(id);
     if (hist) hist.push(evt);
     this.emitter.emit(`job:${id}`, evt);
+  }
+
+  private releaseDedupeKey(id: string) {
+    const key = this.jobDedupeKeys.get(id);
+    if (key) {
+      this.jobDedupeKeys.delete(id);
+      if (this.dedupeIndex.get(key) === id) {
+        this.dedupeIndex.delete(key);
+      }
+    }
   }
 
   private scheduleEventHistoryPrune(id: string) {

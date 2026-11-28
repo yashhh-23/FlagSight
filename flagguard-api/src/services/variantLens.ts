@@ -1,6 +1,7 @@
 import fs from 'fs';
 import net from 'net';
 import dns from 'dns';
+import crypto from 'crypto';
 import { chromium, Browser, BrowserContext } from 'playwright';
 import { AxeBuilder } from '@axe-core/playwright';
 import { config } from '../config';
@@ -202,6 +203,9 @@ export const cleanupBrowser = async () => {
 };
 
 export class VariantLensService {
+  private readonly reportCache = new Map<string, { report: VariantAuditReport; expiresAt: number }>();
+  private readonly REPORT_CACHE_TTL_MS = 30_000;
+
   async runAudit(input: VariantScanInput): Promise<VariantLensScanResult> {
     const {
       targetUrl,
@@ -262,25 +266,58 @@ export class VariantLensService {
 
     const browser = await getBrowser();
     const reports: VariantAuditReport[] = [];
+    const inFlightByKey = new Map<string, Promise<VariantAuditReport>>();
 
     // Process through global Playwright semaphore (max 2 Chromium contexts across entire process)
-    const variantPromises = variants.map((variant, idx) =>
-      playwrightSemaphore.run(async () => {
-        const report = await this.scanSingleVariant(
-          browser,
-          targetUrl,
-          featureKey,
-          variant,
-          viewport,
-          callerOrigin,
-          bundleOverrides?.get(variant)
-        );
+    // Deduplicate identical (targetUrl, bundle, viewport) renders within the same run and short-TTL cache
+    const variantPromises = variants.map((variant, idx) => {
+      const bundle = bundleOverrides?.get(variant);
+      const renderKeyPayload = bundle
+        ? `${targetUrl}|${viewport}|bundle:${JSON.stringify(bundle)}`
+        : `${targetUrl}|${viewport}|flag:${featureKey}=${variant}`;
+      const renderHash = crypto.createHash('sha256').update(renderKeyPayload).digest('hex');
+
+      const cached = this.reportCache.get(renderHash);
+      if (cached && cached.expiresAt > Date.now()) {
+        const cloned: VariantAuditReport = { ...cached.report, variant };
+        if (onVariantComplete) onVariantComplete(cloned, idx, variants.length);
+        return Promise.resolve(cloned);
+      }
+
+      let sharedPromise = inFlightByKey.get(renderHash);
+      if (!sharedPromise) {
+        sharedPromise = playwrightSemaphore.run(async () => {
+          const report = await this.scanSingleVariant(
+            browser,
+            targetUrl,
+            featureKey,
+            variant,
+            viewport,
+            callerOrigin,
+            bundle
+          );
+          if (this.reportCache.size > 50) {
+            const firstKey = this.reportCache.keys().next().value;
+            if (firstKey) this.reportCache.delete(firstKey);
+          }
+          this.reportCache.set(renderHash, {
+            report,
+            expiresAt: Date.now() + this.REPORT_CACHE_TTL_MS,
+          });
+          return report;
+        });
+        inFlightByKey.set(renderHash, sharedPromise);
+      }
+
+      return sharedPromise.then((baseReport) => {
+        const resultReport: VariantAuditReport =
+          baseReport.variant === variant ? baseReport : { ...baseReport, variant };
         if (onVariantComplete) {
-          onVariantComplete(report, idx, variants.length);
+          onVariantComplete(resultReport, idx, variants.length);
         }
-        return report;
-      })
-    );
+        return resultReport;
+      });
+    });
     const orderedReports = await Promise.all(variantPromises);
     reports.push(...orderedReports);
 
@@ -446,23 +483,30 @@ export class VariantLensService {
         }
       }
 
-      // Small grace period for dynamic hydration & CSS paints
-      await page.waitForTimeout(600);
+      // Wait for dynamic hydration / network idle (avoids fixed sleep on fast pages)
+      await page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
 
-      // Capture screenshot thumbnail for quick visual comparison & iframe fallback
-      try {
-        const screenshotBuffer = await page.screenshot({
-          type: 'jpeg',
-          quality: 65,
-        });
-        screenshotBase64 = `data:image/jpeg;base64,${screenshotBuffer.toString('base64')}`;
-      } catch (screenshotErr) {
-        console.warn(`[VariantLens] Screenshot failed for variant ${variant}:`, screenshotErr);
-      }
-
-      // Inject and execute axe-core accessibility audit
-      const axeBuilder = new AxeBuilder({ page: page as any });
+      // Inject and execute scoped axe-core accessibility audit (WCAG 2.0/2.1 Level A & AA)
+      const axeBuilder = new AxeBuilder({ page: page as any }).withTags(['wcag2a', 'wcag2aa']);
       const axeResults = await axeBuilder.analyze();
+
+      // Capture screenshot only when accessibility violations, runtime errors, or iframe blocking occur
+      if (
+        axeResults.violations.length > 0 ||
+        consoleErrors.length > 0 ||
+        uncaughtExceptions.length > 0 ||
+        iframeBlocked
+      ) {
+        try {
+          const screenshotBuffer = await page.screenshot({
+            type: 'jpeg',
+            quality: 65,
+          });
+          screenshotBase64 = `data:image/jpeg;base64,${screenshotBuffer.toString('base64')}`;
+        } catch (screenshotErr) {
+          console.warn(`[VariantLens] Screenshot failed for variant ${variant}:`, screenshotErr);
+        }
+      }
 
       // Group violations by severity
       const grouped = {
