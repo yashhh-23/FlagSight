@@ -14,35 +14,42 @@ export function securityHeaders(_req: Request, res: Response, next: NextFunction
 }
 
 /**
- * Sliding-window per-IP rate limiter for resource-intensive scan endpoints
+ * O(1) token-bucket per-IP rate limiter for resource-intensive scan endpoints
  */
 export function createRateLimiter(options: { windowMs: number; max: number }) {
-  const hits = new Map<string, number[]>();
+  const buckets = new Map<string, { tokens: number; lastRefill: number }>();
+  const refillRate = options.max / Math.max(1, options.windowMs);
 
   return (req: Request, res: Response, next: NextFunction) => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     const now = Date.now();
-    const cutoff = now - options.windowMs;
 
     // Periodic sweep to prevent unbounded Map growth across distinct IPs
-    if (hits.size > 500) {
-      for (const [k, ts] of hits.entries()) {
-        const active = ts.filter((t) => t > cutoff);
-        if (active.length === 0) hits.delete(k);
-        else hits.set(k, active);
+    if (buckets.size > 500) {
+      for (const [k, b] of buckets.entries()) {
+        if (now - b.lastRefill >= options.windowMs) {
+          buckets.delete(k);
+        }
       }
     }
 
-    const timestamps = (hits.get(ip) || []).filter((t) => t > cutoff);
-    if (timestamps.length >= options.max) {
-      hits.set(ip, timestamps);
+    let bucket = buckets.get(ip);
+    if (!bucket) {
+      bucket = { tokens: options.max, lastRefill: now };
+      buckets.set(ip, bucket);
+    } else {
+      const elapsed = Math.max(0, now - bucket.lastRefill);
+      bucket.tokens = Math.min(options.max, bucket.tokens + elapsed * refillRate);
+      bucket.lastRefill = now;
+    }
+
+    if (bucket.tokens < 1) {
       return res.status(429).json({
         error: 'Too many scan requests. Please wait before launching another audit.',
       });
     }
 
-    timestamps.push(now);
-    hits.set(ip, timestamps);
+    bucket.tokens -= 1;
     next();
   };
 }

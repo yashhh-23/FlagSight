@@ -24,7 +24,7 @@ import {
 import { LanguageScanner, ScannerCustomConfig } from './scanners/types';
 import { TsAstScanner } from './scanners/tsAstScanner';
 import { RegexScanner } from './scanners/regexScanner';
-import { generateAstCleanupPatch } from './scanners/astCleanup';
+import { generateAstCleanupPatchesBatch } from './scanners/astCleanup';
 
 export type { CodeFlagReference, DynamicReference, DriftScanResult };
 
@@ -118,32 +118,46 @@ export class DriftScannerService {
       }
 
       // Match latest audit log per feature ID (FEATURE only — FEATURE_STATE/EF_VERSION IDs are not feature IDs)
-      // or via word-boundary feature name match against log text.
-      const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      // or via O(1) tokenized feature name lookup against log text.
       const activeFeatures = flagsmithFeatures.filter((f) => !f.is_archived);
-      const featureNameRegexes = activeFeatures.map((f) => ({
-        name: f.name,
-        regex: new RegExp(`(?<![a-zA-Z0-9_-])${escapeRegExp(f.name)}(?![a-zA-Z0-9_-])`, 'i'),
-      }));
+      const featureNameByLower = new Map<string, string>();
+      for (const f of activeFeatures) {
+        featureNameByLower.set(f.name.toLowerCase(), f.name);
+      }
 
-      const latestAuditByFeature = new Map<string | number, { date: string; author: string }>();
+      const latestAuditByFeature = new Map<string | number, { date: string; ms: number; author: string }>();
+      const tokenRegex = /[a-zA-Z0-9_:-]+/g;
       for (const entry of auditLogs) {
+        const entryMs = Date.parse(entry.created_date);
         const authorName = entry.author
           ? [entry.author.first_name, entry.author.last_name].filter(Boolean).join(' ') || entry.author.email || 'Unknown'
           : 'System';
         const objType = (entry.related_object_type || '').toUpperCase();
         if (entry.related_object_id && objType === 'FEATURE') {
           const prev = latestAuditByFeature.get(entry.related_object_id);
-          if (!prev || new Date(entry.created_date) > new Date(prev.date)) {
-            latestAuditByFeature.set(entry.related_object_id, { date: entry.created_date, author: authorName });
+          if (!prev || entryMs > prev.ms) {
+            latestAuditByFeature.set(entry.related_object_id, {
+              date: entry.created_date,
+              ms: entryMs,
+              author: authorName,
+            });
           }
         }
         const logText = entry.log || '';
-        for (const { name, regex } of featureNameRegexes) {
-          if (regex.test(logText)) {
-            const prev = latestAuditByFeature.get(name);
-            if (!prev || new Date(entry.created_date) > new Date(prev.date)) {
-              latestAuditByFeature.set(name, { date: entry.created_date, author: authorName });
+        if (logText) {
+          tokenRegex.lastIndex = 0;
+          let tokMatch: RegExpExecArray | null;
+          while ((tokMatch = tokenRegex.exec(logText)) !== null) {
+            const matchedName = featureNameByLower.get(tokMatch[0].toLowerCase());
+            if (matchedName) {
+              const prev = latestAuditByFeature.get(matchedName);
+              if (!prev || entryMs > prev.ms) {
+                latestAuditByFeature.set(matchedName, {
+                  date: entry.created_date,
+                  ms: entryMs,
+                  author: authorName,
+                });
+              }
             }
           }
         }
@@ -208,11 +222,15 @@ export class DriftScannerService {
         protectedTags: config.protectedTags,
       });
 
-      // Enhance zombie flags with AST-generated unified diff cleanup patches
-      for (const zombie of zombies) {
-        const astPatch = generateAstCleanupPatch(zombie.flagKey, zombie.occurrences, scanRoot);
-        if (astPatch) {
-          zombie.cleanupPatch = astPatch;
+      // Enhance zombie flags with AST-generated unified diff cleanup patches (single-parse batching per file)
+      if (zombies.length > 0) {
+        const zombieOccs = new Map(zombies.map((z) => [z.flagKey, z.occurrences]));
+        const batchPatches = generateAstCleanupPatchesBatch(zombieOccs, scanRoot);
+        for (const zombie of zombies) {
+          const astPatch = batchPatches.get(zombie.flagKey);
+          if (astPatch) {
+            zombie.cleanupPatch = astPatch;
+          }
         }
       }
 
@@ -227,19 +245,26 @@ export class DriftScannerService {
         prodRegex = /prod|live/i;
       }
 
+      // Pre-index each environment's base states (excluding segment/identity overrides) for O(1) lookup
+      const envIndexedStates = envStatesList.map(({ env, states }) => {
+        const stateById = new Map<number | string, any>();
+        const stateByName = new Map<string, any>();
+        for (const st of states) {
+          if (st.feature_segment != null || st.identity != null) continue;
+          const fid = typeof st.feature === 'object' ? st.feature?.id : st.feature;
+          if (fid !== undefined && fid !== null) stateById.set(fid, st);
+          const fname = typeof st.feature === 'object' ? st.feature?.name : undefined;
+          if (fname) stateByName.set(fname, st);
+        }
+        return { env, isProd: prodRegex.test(env.name || ''), stateById, stateByName };
+      });
+
       for (const [featureName, feature] of flagsmithFeatureMap.entries()) {
         const cells: CrossEnvStateCell[] = [];
         const featureId = feature.id;
 
-        for (const { env, states } of envStatesList) {
-          // Exclude segment/identity overrides so the matrix reflects the base environment feature state
-          const matchState = states.find(
-            (st: any) =>
-              st.feature_segment == null &&
-              st.identity == null &&
-              (st.feature === featureId || st.feature?.id === featureId || st.feature?.name === featureName)
-          );
-          const isProd = prodRegex.test(env.name || '');
+        for (const { env, isProd, stateById, stateByName } of envIndexedStates) {
+          const matchState = stateById.get(featureId) ?? stateByName.get(featureName);
           const enabled = matchState ? Boolean(matchState.enabled) : Boolean(feature.default_enabled);
           const value = matchState ? matchState.feature_state_value : feature.initial_value;
           cells.push({
@@ -482,6 +507,7 @@ export class DriftScannerService {
 
     let scannedFilesCount = 0;
 
+    const tasks: Array<{ absolutePath: string; relativePath: string; scanner: LanguageScanner }> = [];
     for (const absolutePath of entries) {
       const relativePath = path.relative(rootDir, absolutePath).replace(/\\/g, '/');
 
@@ -498,24 +524,36 @@ export class DriftScannerService {
       if (!scanner) {
         continue;
       }
-
-      scannedFilesCount++;
-      let rawContent = '';
-      try {
-        rawContent = fs.readFileSync(absolutePath, 'utf-8');
-      } catch {
-        continue;
-      }
-
-      const { references: fileRefs, dynamicReferences: fileDynRefs } = scanner.scan(
-        absolutePath,
-        relativePath,
-        rawContent,
-        scannerCustomConfig
-      );
-      references.push(...fileRefs);
-      dynamicReferences.push(...fileDynRefs);
+      tasks.push({ absolutePath, relativePath, scanner });
     }
+
+    scannedFilesCount = tasks.length;
+    const FILE_READ_CONCURRENCY = 16;
+    let nextIdx = 0;
+
+    const worker = async () => {
+      while (nextIdx < tasks.length) {
+        const idx = nextIdx++;
+        const { absolutePath, relativePath, scanner } = tasks[idx];
+        let rawContent = '';
+        try {
+          rawContent = await fs.promises.readFile(absolutePath, 'utf-8');
+        } catch {
+          continue;
+        }
+        const { references: fileRefs, dynamicReferences: fileDynRefs } = scanner.scan(
+          absolutePath,
+          relativePath,
+          rawContent,
+          scannerCustomConfig
+        );
+        if (fileRefs.length > 0) references.push(...fileRefs);
+        if (fileDynRefs.length > 0) dynamicReferences.push(...fileDynRefs);
+      }
+    };
+
+    const workerCount = Math.min(FILE_READ_CONCURRENCY, tasks.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
     return { references, dynamicReferences, scannedFilesCount };
   }

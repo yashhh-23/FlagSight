@@ -38,9 +38,11 @@ export interface JobEvent {
 export class JobQueueService {
   private jobs = new Map<string, AsyncJobRecord>();
   private eventHistory = new Map<string, JobEvent[]>();
+  private pruneTimers = new Map<string, NodeJS.Timeout>();
   private emitter = new EventEmitter();
-  private readonly MAX_JOBS = 100;
+  private readonly MAX_JOBS = 50;
   private readonly TTL_MS = 60 * 60 * 1000; // 1 hour
+  private readonly EVENT_HISTORY_PRUNE_MS = 60 * 1000; // 60s after completion
 
   constructor() {
     this.emitter.setMaxListeners(50);
@@ -98,8 +100,25 @@ export class JobQueueService {
     job.status = 'completed';
     job.progress = job.total;
     job.result = result;
+    // Free duplicated partialReports once final result is stored
+    job.partialReports = undefined;
     job.updatedAt = new Date().toISOString();
+
+    // Strip duplicated screenshots from earlier variant_result history entries
+    const hist = this.eventHistory.get(id);
+    if (hist) {
+      for (const evt of hist) {
+        if (evt.event === 'variant_result' && evt.data?.report?.screenshotBase64) {
+          evt.data = {
+            ...evt.data,
+            report: { ...evt.data.report, screenshotBase64: undefined },
+          };
+        }
+      }
+    }
+
     this.publish(id, { event: 'completed', data: { result } });
+    this.scheduleEventHistoryPrune(id);
   }
 
   failJob(id: string, error: string) {
@@ -107,8 +126,10 @@ export class JobQueueService {
     if (!job) return;
     job.status = 'failed';
     job.error = error;
+    job.partialReports = undefined;
     job.updatedAt = new Date().toISOString();
     this.publish(id, { event: 'failed', data: { error } });
+    this.scheduleEventHistoryPrune(id);
   }
 
   subscribe(id: string, listener: (evt: JobEvent) => void): () => void {
@@ -131,12 +152,28 @@ export class JobQueueService {
     this.emitter.emit(`job:${id}`, evt);
   }
 
+  private scheduleEventHistoryPrune(id: string) {
+    const existing = this.pruneTimers.get(id);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.pruneTimers.delete(id);
+      this.eventHistory.delete(id);
+    }, this.EVENT_HISTORY_PRUNE_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    this.pruneTimers.set(id, timer);
+  }
+
   private evictOldJobs() {
     const cutoff = Date.now() - this.TTL_MS;
     for (const [id, job] of this.jobs.entries()) {
       if (new Date(job.updatedAt).getTime() < cutoff) {
         this.jobs.delete(id);
         this.eventHistory.delete(id);
+        const timer = this.pruneTimers.get(id);
+        if (timer) {
+          clearTimeout(timer);
+          this.pruneTimers.delete(id);
+        }
       }
     }
     if (this.jobs.size >= this.MAX_JOBS) {
@@ -144,6 +181,11 @@ export class JobQueueService {
       if (oldestKey) {
         this.jobs.delete(oldestKey);
         this.eventHistory.delete(oldestKey);
+        const timer = this.pruneTimers.get(oldestKey);
+        if (timer) {
+          clearTimeout(timer);
+          this.pruneTimers.delete(oldestKey);
+        }
       }
     }
   }

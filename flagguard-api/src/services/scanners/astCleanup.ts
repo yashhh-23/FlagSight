@@ -156,47 +156,80 @@ function computeLineOps(origLines: string[], nextLines: string[]): DiffOp[] {
   const m = origSuffix - prefix + 1;
   const n = nextSuffix - prefix + 1;
 
-  if (m * n <= 2_000_000) {
-    const dp = new Int32Array((m + 1) * (n + 1));
-    const cols = n + 1;
-    for (let i = m - 1; i >= 0; i--) {
-      for (let j = n - 1; j >= 0; j--) {
-        if (origLines[prefix + i] === nextLines[prefix + j]) {
-          dp[i * cols + j] = 1 + dp[(i + 1) * cols + (j + 1)];
+  if (m === 0) {
+    for (let j = 0; j < n; j++) {
+      ops.push({ type: '+', line: nextLines[prefix + j], nextIdx: prefix + j });
+    }
+  } else if (n === 0) {
+    for (let i = 0; i < m; i++) {
+      ops.push({ type: '-', line: origLines[prefix + i], origIdx: prefix + i });
+    }
+  } else {
+    // Myers' O((m+n)*D) diff with O(D^2) compact diagonal trace
+    const max = m + n;
+    const offset = max;
+    const v = new Int32Array(2 * max + 1);
+    v.fill(-1);
+    v[offset + 1] = 0;
+    const trace: Int32Array[] = [];
+    let finalD = max;
+
+    outer: for (let d = 0; d <= max; d++) {
+      trace.push(v.slice(offset - d, offset + d + 1));
+      for (let k = -d; k <= d; k += 2) {
+        let x: number;
+        if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
+          x = v[offset + k + 1];
         } else {
-          dp[i * cols + j] = Math.max(dp[(i + 1) * cols + j], dp[i * cols + (j + 1)]);
+          x = v[offset + k - 1] + 1;
+        }
+        let y = x - k;
+        while (x < m && y < n && origLines[prefix + x] === nextLines[prefix + y]) {
+          x++;
+          y++;
+        }
+        v[offset + k] = x;
+        if (x >= m && y >= n) {
+          finalD = d;
+          break outer;
         }
       }
     }
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (origLines[prefix + i] === nextLines[prefix + j]) {
-        ops.push({ type: ' ', line: origLines[prefix + i], origIdx: prefix + i, nextIdx: prefix + j });
-        i++;
-        j++;
-      } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
-        ops.push({ type: '-', line: origLines[prefix + i], origIdx: prefix + i });
-        i++;
+
+    const getV = (d: number, k: number) => trace[d][k + d];
+    const reversedMiddle: DiffOp[] = [];
+    let x = m;
+    let y = n;
+
+    for (let d = finalD; d >= 0; d--) {
+      const k = x - y;
+      let prevK: number;
+      if (k === -d || (k !== d && getV(d, k - 1) < getV(d, k + 1))) {
+        prevK = k + 1;
       } else {
-        ops.push({ type: '+', line: nextLines[prefix + j], nextIdx: prefix + j });
-        j++;
+        prevK = k - 1;
       }
+      const prevX = getV(d, prevK);
+      const prevY = prevX - prevK;
+
+      while (x > prevX && y > prevY) {
+        x--;
+        y--;
+        reversedMiddle.push({ type: ' ', line: origLines[prefix + x], origIdx: prefix + x, nextIdx: prefix + y });
+      }
+      if (d > 0) {
+        if (x === prevX) {
+          reversedMiddle.push({ type: '+', line: nextLines[prefix + prevY], nextIdx: prefix + prevY });
+        } else {
+          reversedMiddle.push({ type: '-', line: origLines[prefix + prevX], origIdx: prefix + prevX });
+        }
+      }
+      x = prevX;
+      y = prevY;
     }
-    while (i < m) {
-      ops.push({ type: '-', line: origLines[prefix + i], origIdx: prefix + i });
-      i++;
-    }
-    while (j < n) {
-      ops.push({ type: '+', line: nextLines[prefix + j], nextIdx: prefix + j });
-      j++;
-    }
-  } else {
-    for (let i = prefix; i <= origSuffix; i++) {
-      ops.push({ type: '-', line: origLines[i], origIdx: i });
-    }
-    for (let j = prefix; j <= nextSuffix; j++) {
-      ops.push({ type: '+', line: nextLines[j], nextIdx: j });
+
+    for (let i = reversedMiddle.length - 1; i >= 0; i--) {
+      ops.push(reversedMiddle[i]);
     }
   }
 
@@ -252,20 +285,31 @@ export function buildUnifiedDiff(relPath: string, original: string, updated: str
   return lines.join('\n');
 }
 
-export function generateAstCleanupPatchForContent(
-  relPath: string,
-  content: string,
-  flagKey: string
-): string {
-  const scriptKind = relPath.endsWith('.tsx')
+function getScriptKind(relPath: string): ts.ScriptKind {
+  return relPath.endsWith('.tsx')
     ? ts.ScriptKind.TSX
     : relPath.endsWith('.jsx')
     ? ts.ScriptKind.JSX
     : relPath.endsWith('.ts')
     ? ts.ScriptKind.TS
     : ts.ScriptKind.JS;
+}
 
-  const sourceFile = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, scriptKind);
+export function generateAstCleanupPatchForContent(
+  relPath: string,
+  content: string,
+  flagKey: string
+): string {
+  const sourceFile = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, getScriptKind(relPath));
+  return generateAstCleanupPatchForSourceFile(relPath, content, sourceFile, flagKey);
+}
+
+export function generateAstCleanupPatchForSourceFile(
+  relPath: string,
+  content: string,
+  sourceFile: ts.SourceFile,
+  flagKey: string
+): string {
   const edits: TextEdit[] = [];
   const constStrings = new Map<string, string>();
   const constObjects = new Map<string, Map<string, string>>();
@@ -438,18 +482,71 @@ export function generateAstCleanupPatchForContent(
 
   if (edits.length === 0) return '';
 
-  // Apply non-overlapping edits from end to start
-  edits.sort((a, b) => b.start - a.start);
-  let updated = content;
-  let lastStart = Infinity;
+  // Assemble updated content in O(N) using chunks[] instead of repeated string slicing
+  edits.sort((a, b) => a.start - b.start || b.end - a.end);
+  const chunks: string[] = [];
+  let cursor = 0;
   for (const edit of edits) {
-    if (edit.end <= lastStart) {
-      updated = updated.slice(0, edit.start) + edit.replacement + updated.slice(edit.end);
-      lastStart = edit.start;
+    if (edit.start >= cursor) {
+      chunks.push(content.slice(cursor, edit.start), edit.replacement);
+      cursor = edit.end;
+    }
+  }
+  chunks.push(content.slice(cursor));
+  const updated = chunks.join('');
+
+  return buildUnifiedDiff(relPath, content, updated);
+}
+
+export function generateAstCleanupPatchesBatch(
+  occurrencesByFlag: Map<string, CodeFlagReference[]>,
+  rootDir: string
+): Map<string, string> {
+  // Group zombie flag keys by filePath so each file is read and parsed into a TS AST once
+  const flagsByFile = new Map<string, Set<string>>();
+  for (const [flagKey, occurrences] of occurrencesByFlag.entries()) {
+    for (const occ of occurrences) {
+      if (!/\.(ts|tsx|js|jsx|mjs|cjs)$/i.test(occ.filePath)) continue;
+      let set = flagsByFile.get(occ.filePath);
+      if (!set) {
+        set = new Set();
+        flagsByFile.set(occ.filePath, set);
+      }
+      set.add(flagKey);
     }
   }
 
-  return buildUnifiedDiff(relPath, content, updated);
+  const diffsByFlag = new Map<string, string[]>();
+  for (const [relPath, flagKeys] of flagsByFile.entries()) {
+    const absPath = path.resolve(rootDir, relPath);
+    if (!fs.existsSync(absPath)) continue;
+    let content = '';
+    try {
+      content = fs.readFileSync(absPath, 'utf-8');
+    } catch {
+      continue;
+    }
+    const sourceFile = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, getScriptKind(relPath));
+    for (const flagKey of flagKeys) {
+      const diff = generateAstCleanupPatchForSourceFile(relPath, content, sourceFile, flagKey);
+      if (diff) {
+        let list = diffsByFlag.get(flagKey);
+        if (!list) {
+          list = [];
+          diffsByFlag.set(flagKey, list);
+        }
+        list.push(diff);
+      }
+    }
+  }
+
+  const result = new Map<string, string>();
+  for (const [flagKey, diffs] of diffsByFlag.entries()) {
+    if (diffs.length > 0) {
+      result.set(flagKey, diffs.join('\n'));
+    }
+  }
+  return result;
 }
 
 export function generateAstCleanupPatch(
