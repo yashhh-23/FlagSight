@@ -25,6 +25,8 @@ export interface RegexScanOutput {
   dynamicReferences: DynamicReference[];
 }
 
+export const MAX_REGEX_SCAN_BYTES = 1024 * 1024; // 1 MB cap to avoid heavy regex backtracking on minified bundles
+
 export function scanContentWithRegex(
   filePath: string,
   relativePath: string,
@@ -33,6 +35,10 @@ export function scanContentWithRegex(
 ): RegexScanOutput {
   const references: CodeFlagReference[] = [];
   const dynamicReferences: DynamicReference[] = [];
+
+  if (!rawContent || rawContent.length > MAX_REGEX_SCAN_BYTES) {
+    return { references, dynamicReferences };
+  }
 
   const lineOffsets: number[] = [0];
   for (let i = 0; i < rawContent.length; i++) {

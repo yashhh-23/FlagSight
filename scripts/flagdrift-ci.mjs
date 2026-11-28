@@ -19,8 +19,8 @@ import {
   extractFlagsFromFiles,
   classifyFlags,
   calculateHealthScore,
-  matchesGitignore,
-  matchesGlob,
+  createGitignoreMatcher,
+  createGlobMatcher,
   splitGlobsOutsideBraces,
 } from './core/driftEngine.mjs';
 
@@ -154,15 +154,18 @@ async function main() {
     try {
       let files = scanDirectory(resolvedRoot, [], resolvedRoot, null, null, { includeGlobs });
       if (includeGlobs.length > 0) {
+        const includeMatcher = createGlobMatcher(includeGlobs);
         files = files.filter((f) => {
           const rel = path.relative(resolvedRoot, f).replace(/\\/g, '/');
-          return includeGlobs.some((g) => matchesGlob(rel, g));
+          return includeMatcher(rel);
         });
       }
       if (excludeGlobs.length > 0) {
+        const excludeGlobMatcher = createGlobMatcher(excludeGlobs);
+        const excludeGitignoreMatcher = createGitignoreMatcher(excludeGlobs);
         files = files.filter((f) => {
           const rel = path.relative(resolvedRoot, f).replace(/\\/g, '/');
-          return !excludeGlobs.some((g) => matchesGlob(rel, g) || matchesGitignore(rel, [g], false));
+          return !(excludeGlobMatcher(rel) || excludeGitignoreMatcher(rel, false));
         });
       }
       let codeFlags = new Map();

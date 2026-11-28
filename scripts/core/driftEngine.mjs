@@ -7,6 +7,8 @@ import {
   classifyFlags,
   matchesGitignore,
   matchesGlob,
+  createGitignoreMatcher,
+  createGlobMatcher,
   splitGlobsOutsideBraces,
   loadGitignorePatterns,
   generateCleanupSnippet,
@@ -21,6 +23,8 @@ export {
   classifyFlags,
   matchesGitignore,
   matchesGlob,
+  createGitignoreMatcher,
+  createGlobMatcher,
   splitGlobsOutsideBraces,
   loadGitignorePatterns,
   generateCleanupSnippet,
@@ -207,6 +211,11 @@ export function scanDirectory(
     '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mp3', '.exe', '.dll', '.so', '.bin', '.lock',
   ]);
 
+  const gitignoreMatcher = scanOptions?._compiledGitignore || createGitignoreMatcher(gitignorePatterns);
+  const effectiveScanOptions = scanOptions?._compiledGitignore
+    ? scanOptions
+    : { ...scanOptions, _compiledGitignore: gitignoreMatcher };
+
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -219,13 +228,13 @@ export function scanDirectory(
     const fullPath = path.join(dir, entry.name);
     const relPath = path.relative(rootDir, fullPath);
 
-    if (matchesGitignore(relPath, gitignorePatterns, entry.isDirectory())) {
+    if (gitignoreMatcher(relPath, entry.isDirectory())) {
       continue;
     }
 
     if (entry.isDirectory()) {
       if (!ignoredDirs.has(entry.name)) {
-        scanDirectory(fullPath, fileList, rootDir, gitignorePatterns, ignoredDirs, scanOptions);
+        scanDirectory(fullPath, fileList, rootDir, gitignorePatterns, ignoredDirs, effectiveScanOptions);
       }
     } else if (entry.isFile()) {
       const ext = path.extname(entry.name).toLowerCase();

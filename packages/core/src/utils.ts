@@ -335,14 +335,20 @@ export function calculateHealthScore(
   return Math.max(0, Math.min(100, 100 - penalty));
 }
 
-/**
- * Check if a relative path matches gitignore patterns
- */
-export function matchesGitignore(relPath: string, patterns: string[], isDirectory?: boolean): boolean {
-  const normalized = relPath.replace(/\\/g, '/').replace(/^\//, '');
-  if (!normalized) return false;
+interface CompiledGitignoreRule {
+  isNegation: boolean;
+  isDirOnly: boolean;
+  regexAll: RegExp;
+  regexFilesOnly: RegExp;
+}
 
-  let isIgnored = false;
+/**
+ * Compile gitignore patterns into reusable RegExp rules once before walking a directory.
+ */
+export function createGitignoreMatcher(
+  patterns: string[]
+): (relPath: string, isDirectory?: boolean) => boolean {
+  const compiled: CompiledGitignoreRule[] = [];
 
   for (const rawPattern of patterns) {
     let pattern = rawPattern.trim();
@@ -356,9 +362,6 @@ export function matchesGitignore(relPath: string, patterns: string[], isDirector
     const isDirOnly = pattern.endsWith('/');
     if (isDirOnly) {
       pattern = pattern.slice(0, -1);
-      if (isDirectory === false && !normalized.includes('/')) {
-        continue;
-      }
     }
 
     const rooted = pattern.startsWith('/');
@@ -376,31 +379,46 @@ export function matchesGitignore(relPath: string, patterns: string[], isDirector
       .replace(/\0GLOBSTAR_SLASH\0/g, '(?:.*/)?')
       .replace(/\0SLASH_GLOBSTAR\0/g, '(?:/.*)?');
 
-    let regex: RegExp;
     try {
-      if (rooted || pattern.includes('/')) {
-        if (isDirOnly && isDirectory === false) {
-          regex = new RegExp(`^${reStr}/.+`);
-        } else {
-          regex = new RegExp(`^${reStr}(?:/.*)?$`);
-        }
-      } else {
-        if (isDirOnly && isDirectory === false) {
-          regex = new RegExp(`(?:^|/)${reStr}/.+`);
-        } else {
-          regex = new RegExp(`(?:^|/)${reStr}(?:/.*)?$`);
-        }
-      }
+      const hasSlash = rooted || pattern.includes('/');
+      const regexAll = hasSlash
+        ? new RegExp(`^${reStr}(?:/.*)?$`)
+        : new RegExp(`(?:^|/)${reStr}(?:/.*)?$`);
+      const regexFilesOnly = isDirOnly
+        ? hasSlash
+          ? new RegExp(`^${reStr}/.+`)
+          : new RegExp(`(?:^|/)${reStr}/.+`)
+        : regexAll;
 
-      if (regex.test(normalized)) {
-        isIgnored = !isNegation;
-      }
+      compiled.push({ isNegation, isDirOnly, regexAll, regexFilesOnly });
     } catch {
       // Ignore pattern syntax errors safely
     }
   }
 
-  return isIgnored;
+  return (relPath: string, isDirectory?: boolean): boolean => {
+    const normalized = relPath.replace(/\\/g, '/').replace(/^\//, '');
+    if (!normalized) return false;
+
+    let isIgnored = false;
+    for (const rule of compiled) {
+      if (rule.isDirOnly && isDirectory === false && !normalized.includes('/')) {
+        continue;
+      }
+      const regex = rule.isDirOnly && isDirectory === false ? rule.regexFilesOnly : rule.regexAll;
+      if (regex.test(normalized)) {
+        isIgnored = !rule.isNegation;
+      }
+    }
+    return isIgnored;
+  };
+}
+
+/**
+ * Check if a relative path matches gitignore patterns
+ */
+export function matchesGitignore(relPath: string, patterns: string[], isDirectory?: boolean): boolean {
+  return createGitignoreMatcher(patterns)(relPath, isDirectory);
 }
 
 /**
@@ -504,44 +522,55 @@ function expandGlobBraces(pattern: string, depth = 0): string[] {
 }
 
 /**
+ * Compile one or more glob patterns (supports `**`, `*`, `?`, and `{a,b}` braces) into a reusable matcher.
+ */
+export function createGlobMatcher(patterns: string | string[]): (relPath: string) => boolean {
+  const list = Array.isArray(patterns) ? patterns : [patterns];
+  const regexes: RegExp[] = [];
+
+  for (const pattern of list) {
+    const trimmedPattern = pattern.trim();
+    if (!trimmedPattern) continue;
+
+    const expanded = expandGlobBraces(trimmedPattern);
+    for (const rawBranch of expanded) {
+      let p = rawBranch.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+      if (!p) continue;
+      if (p.endsWith('/')) {
+        p = `${p}**`;
+      }
+
+      const reBody = p
+        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        .replace(/\*\*\//g, '\0GLOBSTAR_SLASH\0')
+        .replace(/\/\*\*/g, '\0SLASH_GLOBSTAR\0')
+        .replace(/\*\*/g, '\0GLOBSTAR\0')
+        .replace(/\*/g, '[^/]*')
+        .replace(/\?/g, '[^/]')
+        .replace(/\0GLOBSTAR_SLASH\0/g, '(?:.*/)?')
+        .replace(/\0SLASH_GLOBSTAR\0/g, '(?:/.*)?')
+        .replace(/\0GLOBSTAR\0/g, '.*');
+
+      try {
+        regexes.push(p.includes('/') ? new RegExp(`^${reBody}$`) : new RegExp(`(?:^|/)${reBody}$`));
+      } catch {
+        // Ignore malformed pattern safely
+      }
+    }
+  }
+
+  return (relPath: string): boolean => {
+    const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!normalized) return false;
+    return regexes.some((re) => re.test(normalized));
+  };
+}
+
+/**
  * Match a normalized relative file path against a glob pattern (supports `**`, `*`, `?`, and `{a,b}` braces).
  */
 export function matchesGlob(relPath: string, pattern: string): boolean {
-  const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  const trimmedPattern = pattern.trim();
-  if (!normalized || !trimmedPattern) return false;
-
-  const expanded = expandGlobBraces(trimmedPattern);
-  for (const rawBranch of expanded) {
-    let p = rawBranch.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
-    if (!p) continue;
-    if (p.endsWith('/')) {
-      p = `${p}**`;
-    }
-
-    const reBody = p
-      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-      .replace(/\*\*\//g, '\0GLOBSTAR_SLASH\0')
-      .replace(/\/\*\*/g, '\0SLASH_GLOBSTAR\0')
-      .replace(/\*\*/g, '\0GLOBSTAR\0')
-      .replace(/\*/g, '[^/]*')
-      .replace(/\?/g, '[^/]')
-      .replace(/\0GLOBSTAR_SLASH\0/g, '(?:.*/)?')
-      .replace(/\0SLASH_GLOBSTAR\0/g, '(?:/.*)?')
-      .replace(/\0GLOBSTAR\0/g, '.*');
-
-    try {
-      const regex = p.includes('/')
-        ? new RegExp(`^${reBody}$`)
-        : new RegExp(`(?:^|/)${reBody}$`);
-      if (regex.test(normalized)) {
-        return true;
-      }
-    } catch {
-      // Ignore malformed pattern safely
-    }
-  }
-  return false;
+  return createGlobMatcher(pattern)(relPath);
 }
 
 
