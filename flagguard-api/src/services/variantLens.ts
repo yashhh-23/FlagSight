@@ -273,8 +273,8 @@ export class VariantLensService {
     const variantPromises = variants.map((variant, idx) => {
       const bundle = bundleOverrides?.get(variant);
       const renderKeyPayload = bundle
-        ? `${targetUrl}|${viewport}|bundle:${JSON.stringify(bundle)}`
-        : `${targetUrl}|${viewport}|flag:${featureKey}=${variant}`;
+        ? `${targetUrl}|${viewport}|origin:${callerOrigin || ''}|bundle:${JSON.stringify(bundle)}`
+        : `${targetUrl}|${viewport}|origin:${callerOrigin || ''}|flag:${featureKey}=${variant}`;
       const renderHash = crypto.createHash('sha256').update(renderKeyPayload).digest('hex');
 
       const cached = this.reportCache.get(renderHash);
@@ -490,22 +490,14 @@ export class VariantLensService {
       const axeBuilder = new AxeBuilder({ page: page as any }).withTags(['wcag2a', 'wcag2aa']);
       const axeResults = await axeBuilder.analyze();
 
-      // Capture screenshot only when accessibility violations, runtime errors, or iframe blocking occur
-      if (
-        axeResults.violations.length > 0 ||
-        consoleErrors.length > 0 ||
-        uncaughtExceptions.length > 0 ||
-        iframeBlocked
-      ) {
-        try {
-          const screenshotBuffer = await page.screenshot({
-            type: 'jpeg',
-            quality: 65,
-          });
-          screenshotBase64 = `data:image/jpeg;base64,${screenshotBuffer.toString('base64')}`;
-        } catch (screenshotErr) {
-          console.warn(`[VariantLens] Screenshot failed for variant ${variant}:`, screenshotErr);
-        }
+      try {
+        const screenshotBuffer = await page.screenshot({
+          type: 'jpeg',
+          quality: 65,
+        });
+        screenshotBase64 = `data:image/jpeg;base64,${screenshotBuffer.toString('base64')}`;
+      } catch (screenshotErr) {
+        console.warn(`[VariantLens] Screenshot failed for variant ${variant}:`, screenshotErr);
       }
 
       // Group violations by severity
@@ -589,4 +581,18 @@ export class VariantLensService {
       }
     }
   }
+}
+
+export const variantLensService = new VariantLensService();
+
+export function enrichLensPayload<T extends { identitySimulation?: Record<string, any> }>(
+  req: { headers: Record<string, string | string[] | undefined> },
+  payload: T
+): { callerOrigin: string | undefined; enrichedPayload: T } {
+  const callerOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  const apiUrl = (req.headers['x-flagsmith-api-url'] as string | undefined) || undefined;
+  const enrichedPayload = payload.identitySimulation
+    ? { ...payload, identitySimulation: { ...payload.identitySimulation, apiUrl } }
+    : payload;
+  return { callerOrigin, enrichedPayload };
 }

@@ -9,6 +9,7 @@ export class HistoryStoreService {
   private writeQueue: Promise<void> = Promise.resolve();
   private cache: ScanHistoryEntry[] | null = null;
   private diskLineCount = 0;
+  private needsMigration = false;
 
   constructor(storePath?: string, maxEntries = 200) {
     this.storePath = storePath || process.env.HISTORY_STORE_PATH || path.join(process.cwd(), 'data', 'history.json');
@@ -33,6 +34,7 @@ export class HistoryStoreService {
         const parsed = JSON.parse(raw);
         const list = Array.isArray(parsed) ? parsed : [];
         this.diskLineCount = list.length;
+        this.needsMigration = true;
         this.cache = list.slice(-this.maxEntries);
         return this.cache;
       }
@@ -70,13 +72,14 @@ export class HistoryStoreService {
         const dir = path.dirname(this.storePath);
         await fs.promises.mkdir(dir, { recursive: true });
 
-        if (this.diskLineCount >= this.maxEntries * 2) {
-          // Compact NDJSON file periodically when disk lines exceed 2x maxEntries
+        if (this.needsMigration || this.diskLineCount >= this.maxEntries * 2) {
+          // Compact NDJSON file periodically when disk lines exceed 2x maxEntries or migrating legacy JSON array
           const tmpPath = `${this.storePath}.${crypto.randomUUID()}.tmp`;
           const compacted = entries.map((e) => JSON.stringify(e)).join('\n') + '\n';
           await fs.promises.writeFile(tmpPath, compacted, 'utf-8');
           await fs.promises.rename(tmpPath, this.storePath);
           this.diskLineCount = entries.length;
+          this.needsMigration = false;
         } else {
           // O(1) append-only NDJSON write
           await fs.promises.appendFile(this.storePath, `${JSON.stringify(entry)}\n`, 'utf-8');

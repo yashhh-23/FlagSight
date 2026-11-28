@@ -221,6 +221,7 @@ export class JobQueueService {
       if (updatedMs < cutoff) {
         this.jobs.delete(id);
         this.eventHistory.delete(id);
+        this.releaseDedupeKey(id);
         const timer = this.pruneTimers.get(id);
         if (timer) {
           clearTimeout(timer);
@@ -241,6 +242,7 @@ export class JobQueueService {
       if (oldestKey) {
         this.jobs.delete(oldestKey);
         this.eventHistory.delete(oldestKey);
+        this.releaseDedupeKey(oldestKey);
         const timer = this.pruneTimers.get(oldestKey);
         if (timer) {
           clearTimeout(timer);

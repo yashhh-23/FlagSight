@@ -1,22 +1,18 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import { jobQueue } from '../services/jobQueue';
-import { VariantLensService } from '../services/variantLens';
+import { variantLensService, enrichLensPayload } from '../services/variantLens';
 import { DriftScannerService } from '../services/driftScanner';
 import { historyStore } from '../services/historyStore';
 import { validateDriftPayload, validateLensPayload, scanRateLimiter, requireApiKey } from '../middleware/security';
 
 const router = Router();
-const lensService = new VariantLensService();
 
 // POST /api/jobs/lens - Enqueue async VariantLens scan (202 Accepted)
 router.post('/lens', requireApiKey, scanRateLimiter, (req: Request, res: Response, next: NextFunction) => {
   try {
     const payload = validateLensPayload(req.body);
-    const callerOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
-    const apiUrl = (req.headers['x-flagsmith-api-url'] as string | undefined) || undefined;
-    const enrichedPayload = payload.identitySimulation
-      ? { ...payload, identitySimulation: { ...payload.identitySimulation, apiUrl } }
-      : payload;
+    const { callerOrigin, enrichedPayload } = enrichLensPayload(req, payload);
 
     const dedupeKey = `lens:${enrichedPayload.targetUrl}:${enrichedPayload.featureKey}:${enrichedPayload.viewport}:${JSON.stringify(enrichedPayload.variants)}:${JSON.stringify(enrichedPayload.identitySimulation || null)}`;
     const { job, coalesced } = jobQueue.createOrCoalesceJob('lens', payload.variants.length, dedupeKey);
@@ -24,7 +20,7 @@ router.post('/lens', requireApiKey, scanRateLimiter, (req: Request, res: Respons
       jobQueue.markRunning(job.id);
 
       // Execute asynchronously in background
-      lensService
+      variantLensService
         .runAudit({
           ...enrichedPayload,
           callerOrigin,
@@ -59,7 +55,25 @@ router.post('/drift', requireApiKey, scanRateLimiter, (req: Request, res: Respon
     const apiUrl = req.headers['x-flagsmith-api-url'] as string | undefined;
     const adminToken = req.headers['x-flagsmith-admin-token'] as string | undefined;
 
-    const dedupeKey = `drift:${payload.projectId}:${payload.environmentKey || ''}:${payload.repoPathOrUrl || ''}:${payload.staleDaysThreshold ?? ''}`;
+    const driftKeyHash = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          projectId: payload.projectId,
+          environmentKey: payload.environmentKey || '',
+          repoPathOrUrl: payload.repoPathOrUrl || '',
+          branch: payload.branch || '',
+          staleDaysThreshold: payload.staleDaysThreshold ?? '',
+          includeGlobs: payload.includeGlobs || [],
+          excludeGlobs: payload.excludeGlobs || [],
+          customFlagMethods: payload.customFlagMethods || [],
+          customFlagReceivers: payload.customFlagReceivers || [],
+          apiUrl: apiUrl || '',
+        })
+      )
+      .digest('hex')
+      .slice(0, 24);
+    const dedupeKey = `drift:${payload.projectId}:${driftKeyHash}`;
     const { job, coalesced } = jobQueue.createOrCoalesceJob('drift', 1, dedupeKey);
     if (!coalesced) {
       jobQueue.markRunning(job.id);

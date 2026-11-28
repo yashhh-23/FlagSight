@@ -1256,6 +1256,83 @@ test('DriftScanner audit log tokenizer matches trailing colons and recovers from
   }
 });
 
+test('FlagsmithClientService archiveFeature and tagFeature clear response cache', async (t) => {
+  const clearSpy = t.mock.method(FlagsmithClientService, 'clearCache');
+  const client = new FlagsmithClientService({ apiUrl: 'http://localhost:8000/api/v1', adminToken: 'tok' });
+  const internal = (client as any).client;
+
+  t.mock.method(internal, 'patch', async () => ({ data: { id: 10, is_archived: true, tags: [5] } }));
+  t.mock.method(internal, 'get', async () => ({ data: { id: 10, name: 'flag_a', tags: [] } }));
+  t.mock.method(client, 'getProjectTags', async () => [{ id: 5, label: 'permanent' }] as any);
+
+  await client.archiveFeature(1, 10);
+  assert.equal(clearSpy.mock.callCount(), 1);
+
+  await client.tagFeature(1, 10, 'permanent');
+  assert.equal(clearSpy.mock.callCount(), 2);
+});
+
+test('HistoryStoreService migrates legacy JSON array file to NDJSON on append', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flagsight-hist-mig-'));
+  const histPath = path.join(tmpDir, 'history.json');
+  try {
+    const legacy = [
+      {
+        id: 'legacy-1',
+        timestamp: '2026-01-01T00:00:00Z',
+        type: 'drift',
+        projectId: 1,
+        summary: { totalFlags: 1, staleFlags: 0, zombieFlags: 0, healthyFlags: 1, healthScore: 100 },
+      },
+    ];
+    fs.writeFileSync(histPath, JSON.stringify(legacy, null, 2), 'utf-8');
+
+    const store = new HistoryStoreService(histPath, 200);
+    await store.recordDriftScan(1, {
+      projectId: 1,
+      environmentKey: 'dev',
+      healthy: [],
+      stales: [],
+      zombies: [],
+      dynamicReferences: [],
+      cleanupPatches: [],
+      summary: {
+        totalFlags: 2,
+        staleCount: 0,
+        zombieCount: 0,
+        healthyCount: 2,
+        healthScore: 100,
+        timestamp: '2026-02-01T00:00:00Z',
+      },
+    } as any);
+
+    const raw = fs.readFileSync(histPath, 'utf-8').trim();
+    assert.equal(raw.startsWith('['), false);
+    const lines = raw.split(/\r?\n/).filter(Boolean);
+    assert.equal(lines.length, 2);
+    for (const line of lines) {
+      assert.doesNotThrow(() => JSON.parse(line));
+    }
+    assert.equal(store.getHistory(1, 10).length, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('JobQueueService evictOldJobs releases dedupeKey for expired jobs', () => {
+  const queue = new JobQueueService();
+  const first = queue.createOrCoalesceJob('drift', 1, 'drift:expired-dedupe');
+  assert.equal(first.coalesced, false);
+
+  first.job.status = 'completed';
+  first.job.updatedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  (queue as any).evictOldJobs();
+
+  const second = queue.createOrCoalesceJob('drift', 1, 'drift:expired-dedupe');
+  assert.equal(second.coalesced, false);
+  assert.notEqual(second.job.id, first.job.id);
+});
+
 
 
 

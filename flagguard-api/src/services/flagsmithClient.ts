@@ -342,6 +342,7 @@ export class FlagsmithClientService {
         `/projects/${projectId}/features/${featureId}/`,
         { is_archived: true }
       );
+      FlagsmithClientService.clearCache();
       return res.data;
     } catch (err: any) {
       this.handleApiError(err, `Failed to archive feature ${featureId} in project ${projectId}`);
@@ -387,6 +388,7 @@ export class FlagsmithClientService {
         `/projects/${projectId}/features/${featureId}/`,
         { tags: mergedTagIds }
       );
+      FlagsmithClientService.clearCache();
       return { feature: patchRes.data, tag: targetTag };
     } catch (err: any) {
       this.handleApiError(err, `Failed to tag feature ${featureId} with "${tagLabel}"`);
