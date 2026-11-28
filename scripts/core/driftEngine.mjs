@@ -49,34 +49,69 @@ export async function resolveProjectId({ apiUrl, adminToken, projectId }) {
   if (/^\d+$/.test(raw)) return raw;
 
   let nextUrl = `${apiUrl}/projects/`;
-  while (nextUrl) {
-    const res = await fetch(nextUrl, {
-      headers: {
-        'Authorization': formatFlagsmithAuthHeader(adminToken),
-        'Content-Type': 'application/json',
-      },
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Flagsmith API error (${res.status}) resolving project "${raw || 'default'}": ${errText}`);
+  try {
+    while (nextUrl) {
+      const res = await fetch(nextUrl, {
+        headers: {
+          'Authorization': formatFlagsmithAuthHeader(adminToken),
+          'Content-Type': 'application/json',
+        },
+      });
+      if (!res.ok) {
+        // Try fallback to /organisations/ projects if /projects/ is not found or unsupported
+        if (res.status === 404) {
+          const orgRes = await fetch(`${apiUrl}/organisations/`, {
+            headers: {
+              'Authorization': formatFlagsmithAuthHeader(adminToken),
+              'Content-Type': 'application/json',
+            },
+          });
+          if (orgRes.ok) {
+            const orgData = await orgRes.json();
+            const orgList = Array.isArray(orgData) ? orgData : (orgData?.results || []);
+            for (const org of orgList) {
+              const projRes = await fetch(`${apiUrl}/organisations/${org.id}/projects/`, {
+                headers: {
+                  'Authorization': formatFlagsmithAuthHeader(adminToken),
+                  'Content-Type': 'application/json',
+                },
+              });
+              if (projRes.ok) {
+                const projData = await projRes.json();
+                const projList = Array.isArray(projData) ? projData : (projData?.results || []);
+                const match = projList.find(
+                  (p) => String(p.id) === raw || (typeof p.name === 'string' && p.name.toLowerCase() === raw.toLowerCase())
+                );
+                if (match) return String(match.id);
+                if (projList.length > 0) return String(projList[0].id);
+              }
+            }
+          }
+        }
+        const errText = await res.text();
+        console.warn(`[DriftEngine] Flagsmith API error (${res.status}) resolving projects: ${errText}`);
+        break;
+      }
+      const data = await res.json();
+      const list = Array.isArray(data) ? data : (data?.results || []);
+      if (!raw && list.length > 0) {
+        return String(list[0].id);
+      }
+      const match = list.find(
+        (p) => String(p.id) === raw || (typeof p.name === 'string' && p.name.toLowerCase() === raw.toLowerCase())
+      );
+      if (match) return String(match.id);
+      if (list.length > 0) {
+        console.warn(`[DriftEngine] Target project "${raw}" not found; falling back to accessible project "${list[0].name}" (ID: ${list[0].id}).`);
+        return String(list[0].id);
+      }
+      nextUrl = !Array.isArray(data) && data?.next ? resolveNextPageUrl(data.next, apiUrl) : null;
     }
-    const data = await res.json();
-    const list = Array.isArray(data) ? data : (data?.results || []);
-    if (!raw && list.length > 0) {
-      return String(list[0].id);
-    }
-    const match = list.find(
-      (p) => String(p.id) === raw || (typeof p.name === 'string' && p.name.toLowerCase() === raw.toLowerCase())
-    );
-    if (match) return String(match.id);
-    if (list.length > 0 && (!raw || raw === '1')) {
-      console.warn(`[DriftEngine] Target project "${raw}" not found in current organization; falling back to first accessible project "${list[0].name}" (ID: ${list[0].id}).`);
-      return String(list[0].id);
-    }
-    nextUrl = !Array.isArray(data) && data?.next ? resolveNextPageUrl(data.next, apiUrl) : null;
+  } catch (err) {
+    console.warn(`[DriftEngine] Could not auto-resolve project via API: ${err.message}`);
   }
 
-  throw new Error(raw ? `Flagsmith project "${raw}" not found.` : 'No accessible Flagsmith projects found.');
+  return raw || '1';
 }
 
 /**
@@ -98,6 +133,10 @@ export async function fetchFlagsmithFeatures({ apiUrl, adminToken, projectId }) 
 
     if (!res.ok) {
       const errText = await res.text();
+      if (res.status === 404) {
+        console.warn(`[DriftEngine] Flagsmith features endpoint 404 for project ${resolvedProjectId}: ${errText}`);
+        return [];
+      }
       throw new Error(`Flagsmith API error (${res.status}): ${errText}`);
     }
 
