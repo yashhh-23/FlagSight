@@ -285,7 +285,7 @@ The action posts a single updating pull request comment, can fail the build on z
 
 ```
 .
-├── .github/workflows/flagdrift.yml   # Pull request audit workflow
+├── .github/workflows/flagsight.yml   # Pull request and push audit workflow
 ├── action.yml                        # GitHub Action manifest
 ├── docker-compose.yml                # Local stack (Flagsmith, API, web, demo app)
 ├── packages/
