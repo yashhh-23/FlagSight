@@ -27,6 +27,76 @@ export interface RegexScanOutput {
 
 export const MAX_REGEX_SCAN_BYTES = 1024 * 1024; // 1 MB cap to avoid heavy regex backtracking on minified bundles
 
+interface CompiledRegexPatterns {
+  needles: string[];
+  allowedReceivers: Set<string>;
+  literalPatterns: Array<{ regex: RegExp; type: string; checkReceiver?: boolean }>;
+  dynamicPattern: RegExp;
+  templateInterpolatedPattern: RegExp;
+}
+
+const REGEX_CONFIG_CACHE = new Map<string, CompiledRegexPatterns>();
+const ARRAY_PATTERN = /useFlags\(\s*\[([^\]]+)\]\s*\)/g;
+const PY_TOKEN_REGEX = /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')|(#[^\r\n]*)/g;
+const JS_TOKEN_REGEX = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|(?<=[=(,:!&|?{}\[;\n\s])\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^\/\\\r\n])+\/[gimsuy]*)|(\/\*[\s\S]*?\*\/)|(\/\/[^\r\n]*)/g;
+
+function getCompiledRegexPatterns(options: RegexScannerOptions): CompiledRegexPatterns {
+  const methodsKey = (options.customFlagMethods || []).join(',');
+  const receiversKey = (options.customFlagReceivers || []).join(',');
+  const cacheKey = `${methodsKey}|${receiversKey}`;
+  const existing = REGEX_CONFIG_CACHE.get(cacheKey);
+  if (existing) return existing;
+
+  const allowedReceivers = new Set([
+    ...DEFAULT_REGEX_RECEIVERS,
+    ...(options.customFlagReceivers || []).map((r) => r.trim().toLowerCase()).filter(Boolean),
+  ]);
+
+  const customMethods = Array.from(
+    new Set(
+      (options.customFlagMethods || [])
+        .map((m) => m.trim())
+        .filter((m) => m && !DEFAULT_REGEX_METHODS.includes(m))
+    )
+  );
+
+  const literalPatterns: Array<{ regex: RegExp; type: string; checkReceiver?: boolean }> = [
+    { regex: /(?:flagsmith\.)?hasFeature\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'hasFeature' },
+    { regex: /(?<!\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\(\))?)\.)?getValue\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'getValue', checkReceiver: true },
+    { regex: /(?:flagsmith\.)?getFeatureState\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'getFeatureState' },
+    { regex: /(?:flagsmith\.)?isFeatureEnabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'isFeatureEnabled' },
+    { regex: /(?:flagsmith\.)?is_feature_enabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'is_feature_enabled' },
+    { regex: /(?:flagsmith\.)?get_feature_value\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'get_feature_value' },
+    { regex: /useFlagsmithOverride\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'useFlagsmithOverride' },
+    ...customMethods.map((method) => ({
+      regex: new RegExp(`(?:[a-zA-Z_$][a-zA-Z0-9_$]*(?:\\(\\))?\\.)?${escapeRegexLiteral(method)}\\(\\s*['"\`]([a-zA-Z0-9_\\-:]+)['"\`]\\s*[,)]`, 'g'),
+      type: method,
+    })),
+  ];
+
+  const allMethodsAlt = [...DEFAULT_REGEX_METHODS, ...customMethods].map(escapeRegexLiteral).join('|');
+  const dynamicPattern = new RegExp(
+    `(?<!(?:function\\s+|def\\s+|class\\s+|\\.))(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\\(\\))?)\\.)?(${allMethodsAlt})\\(\\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)\\s*[,)]`,
+    'g'
+  );
+  const templateInterpolatedPattern = new RegExp(
+    `(?<!\\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\\(\\))?)\\.)?(${allMethodsAlt})\\(\\s*(\`[^\`]*\\$\\{[^}]+\\}[^\`]*\`)`,
+    'g'
+  );
+
+  const needles = Array.from(new Set([...DEFAULT_REGEX_METHODS, ...customMethods, 'useFlags']));
+  const compiled: CompiledRegexPatterns = {
+    needles,
+    allowedReceivers,
+    literalPatterns,
+    dynamicPattern,
+    templateInterpolatedPattern,
+  };
+  if (REGEX_CONFIG_CACHE.size > 32) REGEX_CONFIG_CACHE.clear();
+  REGEX_CONFIG_CACHE.set(cacheKey, compiled);
+  return compiled;
+}
+
 export function scanContentWithRegex(
   filePath: string,
   relativePath: string,
@@ -37,6 +107,12 @@ export function scanContentWithRegex(
   const dynamicReferences: DynamicReference[] = [];
 
   if (!rawContent || rawContent.length > MAX_REGEX_SCAN_BYTES) {
+    return { references, dynamicReferences };
+  }
+
+  const compiled = getCompiledRegexPatterns(options);
+  // Early-exit substring check before building lineOffsets or running comment-stripping tokenizer
+  if (!compiled.needles.some((n) => rawContent.includes(n))) {
     return { references, dynamicReferences };
   }
 
@@ -65,15 +141,15 @@ export function scanContentWithRegex(
   const isPython = filePath.endsWith('.py');
   let cleanedContent = rawContent;
   if (isPython) {
-    const pyTokenRegex = /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')|(#[^\r\n]*)/g;
-    cleanedContent = rawContent.replace(pyTokenRegex, (match, strLiteral, lineComment) => {
+    PY_TOKEN_REGEX.lastIndex = 0;
+    cleanedContent = rawContent.replace(PY_TOKEN_REGEX, (match, strLiteral, lineComment) => {
       if (strLiteral) return strLiteral;
       if (lineComment) return ' '.repeat(lineComment.length);
       return match;
     });
   } else {
-    const jsTokenRegex = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|(?<=[=(,:!&|?{}\[;\n\s])\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^\/\\\r\n])+\/[gimsuy]*)|(\/\*[\s\S]*?\*\/)|(\/\/[^\r\n]*)/g;
-    cleanedContent = rawContent.replace(jsTokenRegex, (match, strLiteral, blockComment, lineComment) => {
+    JS_TOKEN_REGEX.lastIndex = 0;
+    cleanedContent = rawContent.replace(JS_TOKEN_REGEX, (match, strLiteral, blockComment, lineComment) => {
       if (strLiteral) return strLiteral;
       if (blockComment) return blockComment.replace(/[^\r\n]/g, ' ');
       if (lineComment) return ' '.repeat(lineComment.length);
@@ -81,24 +157,13 @@ export function scanContentWithRegex(
     });
   }
 
-  const allowedReceivers = new Set([
-    ...DEFAULT_REGEX_RECEIVERS,
-    ...(options.customFlagReceivers || []).map((r) => r.trim().toLowerCase()).filter(Boolean),
-  ]);
+  const allowedReceivers = compiled.allowedReceivers;
 
   const isAllowedGetValueReceiver = (receiver?: string) => {
     if (!receiver) return true;
     const r = receiver.toLowerCase();
     return allowedReceivers.has(r) || r.includes('flagsmith');
   };
-
-  const customMethods = Array.from(
-    new Set(
-      (options.customFlagMethods || [])
-        .map((m) => m.trim())
-        .filter((m) => m && !DEFAULT_REGEX_METHODS.includes(m))
-    )
-  );
 
   const constStrings = new Map<string, string>();
   const constObjects = new Map<string, Map<string, string>>();
@@ -127,21 +192,7 @@ export function scanContentWithRegex(
     }
   }
 
-  const literalPatterns: Array<{ regex: RegExp; type: string; checkReceiver?: boolean }> = [
-    { regex: /(?:flagsmith\.)?hasFeature\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'hasFeature' },
-    { regex: /(?<!\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\(\))?)\.)?getValue\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'getValue', checkReceiver: true },
-    { regex: /(?:flagsmith\.)?getFeatureState\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'getFeatureState' },
-    { regex: /(?:flagsmith\.)?isFeatureEnabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'isFeatureEnabled' },
-    { regex: /(?:flagsmith\.)?is_feature_enabled\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'is_feature_enabled' },
-    { regex: /(?:flagsmith\.)?get_feature_value\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'get_feature_value' },
-    { regex: /useFlagsmithOverride\(\s*['"`]([a-zA-Z0-9_\-:]+)['"`]\s*[,)]/g, type: 'useFlagsmithOverride' },
-    ...customMethods.map((method) => ({
-      regex: new RegExp(`(?:[a-zA-Z_$][a-zA-Z0-9_$]*(?:\\(\\))?\\.)?${escapeRegexLiteral(method)}\\(\\s*['"\`]([a-zA-Z0-9_\\-:]+)['"\`]\\s*[,)]`, 'g'),
-      type: method,
-    })),
-  ];
-
-  const allMethodsAlt = [...DEFAULT_REGEX_METHODS, ...customMethods].map(escapeRegexLiteral).join('|');
+  const { literalPatterns, dynamicPattern, templateInterpolatedPattern } = compiled;
 
   for (const { regex, type, checkReceiver } of literalPatterns) {
     regex.lastIndex = 0;
@@ -173,9 +224,9 @@ export function scanContentWithRegex(
     }
   }
 
-  const arrayPattern = /useFlags\(\s*\[([^\]]+)\]\s*\)/g;
+  ARRAY_PATTERN.lastIndex = 0;
   let arrayMatch: RegExpExecArray | null;
-  while ((arrayMatch = arrayPattern.exec(cleanedContent)) !== null) {
+  while ((arrayMatch = ARRAY_PATTERN.exec(cleanedContent)) !== null) {
     const itemsRaw = arrayMatch[1];
     const itemsStartOffset = arrayMatch.index + arrayMatch[0].indexOf(itemsRaw);
     const itemRegex = /['"`]([a-zA-Z0-9_\-:]+)['"`]/g;
@@ -192,10 +243,7 @@ export function scanContentWithRegex(
     }
   }
 
-  const dynamicPattern = new RegExp(
-    `(?<!(?:function\\s+|def\\s+|class\\s+|\\.))(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\\(\\))?)\\.)?(${allMethodsAlt})\\(\\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)\\s*[,)]`,
-    'g'
-  );
+  dynamicPattern.lastIndex = 0;
   let dynMatch: RegExpExecArray | null;
   while ((dynMatch = dynamicPattern.exec(cleanedContent)) !== null) {
     const receiver = dynMatch[1];
@@ -238,10 +286,7 @@ export function scanContentWithRegex(
     }
   }
 
-  const templateInterpolatedPattern = new RegExp(
-    `(?<!\\.)(?:([a-zA-Z_$][a-zA-Z0-9_$]*(?:\\(\\))?)\\.)?(${allMethodsAlt})\\(\\s*(\`[^\`]*\\$\\{[^}]+\\}[^\`]*\`)`,
-    'g'
-  );
+  templateInterpolatedPattern.lastIndex = 0;
   let tplMatch: RegExpExecArray | null;
   while ((tplMatch = templateInterpolatedPattern.exec(cleanedContent)) !== null) {
     const receiver = tplMatch[1];
