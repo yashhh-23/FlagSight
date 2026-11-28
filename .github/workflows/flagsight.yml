@@ -36,11 +36,6 @@ jobs:
   audit-flags:
     name: FlagDrift Audit & Zombie Detection
     runs-on: ubuntu-latest
-    if: env.FLAGSMITH_ADMIN_TOKEN != '' && (env.FLAGSMITH_API_URL != '' || env.HOSTED_FLAGSMITH_URL != '')
-    env:
-      FLAGSMITH_ADMIN_TOKEN: ${{ secrets.FLAGSMITH_ADMIN_TOKEN }}
-      FLAGSMITH_API_URL: ${{ secrets.FLAGSMITH_API_URL }}
-      HOSTED_FLAGSMITH_URL: ${{ vars.FLAGSMITH_API_URL }}
 
     steps:
       - name: Checkout Codebase
