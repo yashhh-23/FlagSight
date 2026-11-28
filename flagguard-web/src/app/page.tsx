@@ -233,24 +233,27 @@ export default function DashboardPage() {
   const [historyEntries, setHistoryEntries] = useState<ScanHistoryEntry[]>([]);
 
   // Helper headers for backend calls
-  const getHeaders = useCallback(() => {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    const trimmedApiUrl = apiUrl.trim();
-    if (trimmedApiUrl && trimmedApiUrl !== DEFAULT_FLAGSMITH_URL) {
-      headers['x-flagsmith-api-url'] = trimmedApiUrl;
-    }
-    const trimmedToken = adminToken.trim();
-    if (trimmedToken) {
-      headers['x-flagsmith-admin-token'] = trimmedToken;
-    }
-    const trimmedApiKey = flagguardApiKey.trim();
-    if (trimmedApiKey) {
-      headers['x-api-key'] = trimmedApiKey;
-    }
-    return headers;
-  }, [apiUrl, adminToken, flagguardApiKey]);
+  const getHeaders = useCallback(
+    (override?: { apiUrl?: string; adminToken?: string; flagguardApiKey?: string }) => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      const trimmedApiUrl = (override?.apiUrl ?? apiUrl).trim();
+      if (trimmedApiUrl && trimmedApiUrl !== DEFAULT_FLAGSMITH_URL) {
+        headers['x-flagsmith-api-url'] = trimmedApiUrl;
+      }
+      const trimmedToken = (override?.adminToken ?? adminToken).trim();
+      if (trimmedToken) {
+        headers['x-flagsmith-admin-token'] = trimmedToken;
+      }
+      const trimmedApiKey = (override?.flagguardApiKey ?? flagguardApiKey).trim();
+      if (trimmedApiKey) {
+        headers['x-api-key'] = trimmedApiKey;
+      }
+      return headers;
+    },
+    [apiUrl, adminToken, flagguardApiKey]
+  );
 
   // Hydrate all saved settings from localStorage once after mount (prevents SSR mismatch)
   useEffect(() => {
@@ -284,25 +287,19 @@ export default function DashboardPage() {
       backendUrl?: string;
       apiUrl?: string;
       adminToken?: string;
+      flagguardApiKey?: string;
       organisationId?: number | null;
       signal?: AbortSignal;
     }) => {
       setIsLoadingMetadata(true);
       const bUrl = override?.backendUrl ?? backendUrl;
-      const aUrl = (override?.apiUrl ?? apiUrl).trim();
-      const aToken = (override?.adminToken ?? adminToken).trim();
       const targetOrg = override && 'organisationId' in override ? override.organisationId : selectedOrg;
       const signal = override?.signal;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (aUrl && aUrl !== DEFAULT_FLAGSMITH_URL) {
-        headers['x-flagsmith-api-url'] = aUrl;
-      }
-      if (aToken) {
-        headers['x-flagsmith-admin-token'] = aToken;
-      }
-      if (flagguardApiKey.trim()) {
-        headers['x-api-key'] = flagguardApiKey.trim();
-      }
+      const headers = getHeaders({
+        apiUrl: override?.apiUrl,
+        adminToken: override?.adminToken,
+        flagguardApiKey: override?.flagguardApiKey,
+      });
 
       try {
         const [orgsRes, projsRes, healthRes] = await Promise.allSettled([
@@ -362,7 +359,7 @@ export default function DashboardPage() {
         }
       }
     },
-    [backendUrl, apiUrl, adminToken, selectedOrg]
+    [backendUrl, getHeaders, selectedOrg]
   );
 
   // Save settings handler
@@ -421,20 +418,23 @@ export default function DashboardPage() {
   };
 
   // Test connection function (scoped to drawer only; does not mutate global isConnected)
-  const handleTestConnection = async (draft?: { apiUrl: string; adminToken: string; backendUrl: string }) => {
+  const handleTestConnection = async (draft?: {
+    apiUrl: string;
+    adminToken: string;
+    backendUrl: string;
+    flagguardApiKey?: string;
+  }) => {
     setIsTestingConnection(true);
     const targetBackend = draft ? draft.backendUrl : backendUrl;
-    const testHeaders: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    const targetApiUrl = (draft ? draft.apiUrl : apiUrl).trim();
-    if (targetApiUrl && targetApiUrl !== DEFAULT_FLAGSMITH_URL) {
-      testHeaders['x-flagsmith-api-url'] = targetApiUrl;
-    }
-    const targetToken = (draft ? draft.adminToken : adminToken).trim();
-    if (targetToken) {
-      testHeaders['x-flagsmith-admin-token'] = targetToken;
-    }
+    const testHeaders = getHeaders(
+      draft
+        ? {
+            apiUrl: draft.apiUrl,
+            adminToken: draft.adminToken,
+            flagguardApiKey: draft.flagguardApiKey,
+          }
+        : undefined
+    );
 
     try {
       const res = await axios.get(`${targetBackend}/api/flagsmith/verify`, {
@@ -612,6 +612,7 @@ export default function DashboardPage() {
   const fetchScanHistory = useCallback(async (projId?: number | null) => {
     try {
       const res = await axios.get(`${backendUrl}/api/history`, {
+        headers: getHeaders(),
         params: { projectId: projId ?? undefined, limit: 10 },
         timeout: 8000,
       });
@@ -621,7 +622,7 @@ export default function DashboardPage() {
     } catch {
       // Ignore history fetch errors if backend is still starting
     }
-  }, [backendUrl]);
+  }, [backendUrl, getHeaders]);
 
   // Run FlagDrift Codebase Audit via async job queue + SSE (with polling fallback)
   const handleRunDriftScan = useCallback(

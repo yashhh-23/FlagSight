@@ -290,6 +290,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   apiUrl: draftApiUrl.trim(),
                   adminToken: draftAdminToken.trim(),
                   backendUrl: draftBackendUrl.trim(),
+                  flagguardApiKey: draftFlagguardApiKey.trim(),
                 })
               }
               disabled={isTesting}

@@ -1,7 +1,7 @@
 # 🛡️ FlagGuard Studio
 
-[![Tests: 78 Passed](https://img.shields.io/badge/tests-78%20passed-brightgreen.svg)](#-comprehensive-testing-guide)
-[![API Tests: 56 Passed](https://img.shields.io/badge/api%20tests-56%20passed-blue.svg)](#1-backend-api--core-tests-56-passing-tests)
+[![Tests: 81 Passed](https://img.shields.io/badge/tests-81%20passed-brightgreen.svg)](#-comprehensive-testing-guide)
+[![API Tests: 59 Passed](https://img.shields.io/badge/api%20tests-59%20passed-blue.svg)](#1-backend-api--core-tests-59-passing-tests)
 [![Web Tests: 22 Passed](https://img.shields.io/badge/vitest-22%20passed-blueviolet.svg)](#2-frontend-web-dashboard-tests-22-passing-tests)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 
@@ -188,9 +188,9 @@ This uses `@flagsmith/cli` (when installed, with Management API fallback) to cre
 
 ## 🧪 Comprehensive Testing Guide
 
-FlagGuard Studio includes a complete suite of **78 automated tests** across unit, integration, and frontend component suites (**56 API unit/integration tests** + **22 Web/Component Vitest tests**):
+FlagGuard Studio includes a complete suite of **81 automated tests** across unit, integration, and frontend component suites (**59 API unit/integration tests** + **22 Web/Component Vitest tests**):
 
-### 1. Backend API & Core Tests (56 Passing Tests)
+### 1. Backend API & Core Tests (59 Passing Tests)
 Runs TypeScript compile and executes Node.js native test runner across security, AST scanning, pagination, rate limiting, and unified classification:
 ```bash
 npm run test:api
