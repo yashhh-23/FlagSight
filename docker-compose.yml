@@ -63,7 +63,7 @@ services:
     environment: *flagsmith-env
     container_name: flagguard_flagsmith
     ports:
-      - "${FLAGSMITH_PORT:-8000}:8000"
+      - "127.0.0.1:${FLAGSMITH_PORT:-8000}:8000"
     networks:
       - flagguard-net
     depends_on:
@@ -101,12 +101,14 @@ services:
     container_name: flagguard_api
     restart: unless-stopped
     ports:
-      - "${FLAGGUARD_API_PORT:-4000}:4000"
+      - "127.0.0.1:${FLAGGUARD_API_PORT:-4000}:4000"
     environment:
       - PORT=4000
       - INTERNAL_FLAGSMITH_URL=${INTERNAL_FLAGSMITH_URL:-http://flagsmith:8000/api/v1}
       - PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
       - FLAGSMITH_ADMIN_TOKEN=${FLAGSMITH_ADMIN_TOKEN}
+      - FLAGGUARD_API_KEY=${FLAGGUARD_API_KEY:-}
+      - ALLOW_SERVER_TOKEN_FALLBACK=${ALLOW_SERVER_TOKEN_FALLBACK:-false}
       - DEMO_APP_URL=${DEMO_APP_INTERNAL_URL:-http://demo-app:3001}
       - DEMO_APP_PUBLIC_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:${DEMO_APP_PORT:-3001}}
       - PUBLIC_WEB_ORIGIN=${PUBLIC_WEB_ORIGIN:-http://localhost:${FLAGGUARD_WEB_PORT:-3000}}
@@ -141,11 +143,12 @@ services:
     container_name: flagguard_web
     restart: unless-stopped
     ports:
-      - "${FLAGGUARD_WEB_PORT:-3000}:3000"
+      - "127.0.0.1:${FLAGGUARD_WEB_PORT:-3000}:3000"
     environment:
       - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:${FLAGGUARD_API_PORT:-4000}}
       - NEXT_PUBLIC_FLAGSMITH_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
       - NEXT_PUBLIC_DEMO_APP_URL=${DEMO_APP_PUBLIC_URL:-http://localhost:${DEMO_APP_PORT:-3001}}
+      - NEXT_PUBLIC_FLAGGUARD_API_KEY=${FLAGGUARD_API_KEY:-}
     networks:
       - flagguard-net
     depends_on:
@@ -170,7 +173,7 @@ services:
     container_name: flagguard_demo_app
     restart: unless-stopped
     ports:
-      - "${DEMO_APP_PORT:-3001}:3001"
+      - "127.0.0.1:${DEMO_APP_PORT:-3001}:3001"
     environment:
       - NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY=${NEXT_PUBLIC_FLAGSMITH_ENVIRONMENT_KEY}
       - NEXT_PUBLIC_FLAGSMITH_API_URL=${PUBLIC_FLAGSMITH_URL:-http://localhost:${FLAGSMITH_PORT:-8000}/api/v1}
