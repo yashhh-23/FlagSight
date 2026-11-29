@@ -3,7 +3,7 @@ import './globals.css';
 import { Suspense } from 'react';
 
 export const metadata: Metadata = {
-  title: 'FlagGuard Demo App - SaaS Checkout Storefront',
+  title: 'FlagSight Demo App - SaaS Checkout Storefront',
   description: 'Sample App demonstrating Flagsmith flags, intentional a11y contrast variations, and zombie drift',
 };
 

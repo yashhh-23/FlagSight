@@ -184,7 +184,7 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
           description: `Enabled for ${s.daysActive} days without modification`,
           location: s.occurrences[0] ? `${s.occurrences[0].filePath}:${s.occurrences[0].lineNumber}` : 'Unknown',
           occurrences: s.occurrences,
-          cleanupSnippet: `// [FlagGuard Cleanup] Remove permanently enabled flag "${s.flagKey}":\n// Found at: ${s.occurrences[0]?.filePath}:${s.occurrences[0]?.lineNumber}\n// Action: Promote feature branch and remove condition.`,
+          cleanupSnippet: `// [FlagSight Cleanup] Remove permanently enabled flag "${s.flagKey}":\n// Found at: ${s.occurrences[0]?.filePath}:${s.occurrences[0]?.lineNumber}\n// Action: Promote feature branch and remove condition.`,
           hasAstPatch: false,
           deepLinkUrl: buildFeatureDeepLink(s.featureId, s.deepLinkUrl),
           ownerInfo: s.lastModifiedBy
@@ -204,7 +204,7 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
           description: 'Active in Flagsmith, but zero references exist in codebase',
           location: 'No code occurrences',
           occurrences: [] as CodeFlagReference[],
-          cleanupSnippet: `// [FlagGuard Cleanup] Flag "${u.flagKey}" is defined in Flagsmith but never wired in code.\n// Action: Delete from Flagsmith dashboard to clean up project config.`,
+          cleanupSnippet: `// [FlagSight Cleanup] Flag "${u.flagKey}" is defined in Flagsmith but never wired in code.\n// Action: Delete from Flagsmith dashboard to clean up project config.`,
           hasAstPatch: false,
           deepLinkUrl: buildFeatureDeepLink(u.featureId, u.deepLinkUrl),
           ownerInfo: u.lastModifiedBy ? `Owner: ${u.lastModifiedBy}` : null,
@@ -349,6 +349,12 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
                 type="text"
                 value={targetPath}
                 onChange={(e) => setTargetPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleTriggerScan();
+                  }
+                }}
                 placeholder="Local path or GitHub URL (e.g. .)"
                 title="Enter a local repository path or remote GitHub URL (https://github.com/org/repo)"
                 className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono w-full sm:w-64"
@@ -374,6 +380,23 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Scan Status Summary */}
+        {data && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 pt-1">
+            <span className="flex items-center space-x-1.5">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span>
+                Audited <strong>{summary.scannedFilesCount}</strong> files in <code className="text-slate-300 font-mono">{targetPath || '.'}</code>: found <strong>{summary.totalCodeFlags}</strong> code flag reference{summary.totalCodeFlags === 1 ? '' : 's'}.
+              </span>
+            </span>
+            {summary.totalCodeFlags === 0 && (
+              <span className="text-amber-400/90 font-medium">
+                (No Flagsmith flag invocations detected in this target. All {summary.totalFlagsmithFeatures} Flagsmith features classified as Unused in Code.)
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Collapsible Advanced Scan Options (Branch & Globs) */}
         <div className="pt-2 border-t border-slate-800/80">
@@ -641,7 +664,7 @@ export const FlagDriftTab: React.FC<FlagDriftTabProps> = ({
               <span>Dynamic / Unresolvable References Detected</span>
             </div>
             <p className="leading-relaxed text-slate-300">
-              Developers sometimes pass variable identifiers (e.g. <code className="text-purple-300">hasFeature(flagKey)</code> or <code className="text-purple-300">hasFeature(FLAGS.CHECKOUT)</code>) instead of string literals. FlagGuard catalogs them below rather than throwing false-positive zombie errors.
+              Developers sometimes pass variable identifiers (e.g. <code className="text-purple-300">hasFeature(flagKey)</code> or <code className="text-purple-300">hasFeature(FLAGS.CHECKOUT)</code>) instead of string literals. FlagSight catalogs them below rather than throwing false-positive zombie errors.
             </p>
           </div>
 

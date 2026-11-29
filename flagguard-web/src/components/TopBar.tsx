@@ -48,7 +48,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
           <div>
             <div className="flex items-center space-x-2">
-              <span className="text-lg font-black tracking-tight text-white">FlagGuard</span>
+              <span className="text-lg font-black tracking-tight text-white">FlagSight</span>
               <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-400 border border-emerald-500/20">
                 Flagsmith Studio
               </span>

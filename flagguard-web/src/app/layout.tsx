@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'FlagGuard Studio - Drift Guardian & VariantLens',
+  title: 'FlagSight Studio - Drift Guardian & VariantLens',
   description: 'Proactive Flagsmith Feature Flag Health, Zombie Drift Detection & A11y Visual Testing',
 };
 

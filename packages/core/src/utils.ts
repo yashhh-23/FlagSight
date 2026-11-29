@@ -163,7 +163,7 @@ export function parseAndValidateRemoteRepoUrl(
  */
 export function generateCleanupSnippet(flagKey: string, occurrences: CodeFlagReference[]): string {
   const loc = occurrences[0];
-  return `// [FlagGuard Cleanup] Remove obsolete/zombie flag "${flagKey}":\n// Found at: ${loc?.filePath || 'unknown'}:${loc?.lineNumber || 1}\n// Action: Delete the conditional block or promote the winning branch permanently.`;
+  return `// [FlagSight Cleanup] Remove obsolete/zombie flag "${flagKey}":\n// Found at: ${loc?.filePath || 'unknown'}:${loc?.lineNumber || 1}\n// Action: Delete the conditional block or promote the winning branch permanently.`;
 }
 
 export function isProtectedTagList(tags?: string[], customProtectedTags?: string[]): boolean {

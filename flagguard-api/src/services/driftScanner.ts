@@ -412,7 +412,7 @@ export class DriftScannerService {
         'flagguard-repos',
         `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
       );
-      fs.mkdirSync(tempDir, { recursive: true });
+      fs.mkdirSync(path.dirname(tempDir), { recursive: true });
 
       try {
         console.log(`[DriftScanner] Cloning remote repository "${cloneUrl}"${branch ? ` (branch: ${branch})` : ''} into ${tempDir}...`);
@@ -423,6 +423,11 @@ export class DriftScannerService {
         cloneArgs.push('--', cloneUrl, tempDir);
         await execFileAsync('git', cloneArgs, {
           timeout: config.gitCloneTimeoutMs,
+          env: {
+            ...process.env,
+            GIT_TERMINAL_PROMPT: '0',
+            GIT_ASKPASS: '',
+          },
         });
         return { scanRoot: tempDir, isTemporary: true };
       } catch (cloneErr: any) {
@@ -431,9 +436,14 @@ export class DriftScannerService {
         } catch {
           // Ignore
         }
-        const err = new Error(
-          `Failed to clone remote repository "${cloneUrl}": ${cloneErr.stderr || cloneErr.message}`
-        );
+        const rawErr = (cloneErr.stderr || cloneErr.message || '').trim();
+        let userMessage = `Failed to clone remote repository "${cloneUrl}".`;
+        if (/could not read username|authentication failed|terminal prompts disabled|not found|access denied|repository.*not found/i.test(rawErr)) {
+          userMessage = `Remote repository "${cloneUrl}" could not be accessed. The repository may be private, require authentication, or not exist. Ensure the repository is public or scan from a local directory path.`;
+        } else if (rawErr) {
+          userMessage = `Failed to clone remote repository "${cloneUrl}": ${rawErr}`;
+        }
+        const err = new Error(userMessage);
         (err as any).status = 400;
         throw err;
       }
@@ -501,7 +511,7 @@ export class DriftScannerService {
 
     // Discover files
     const entries = await fg(includeGlobs, {
-      cwd: rootDir,
+      cwd: rootDir.replace(/\\/g, '/'),
       ignore: excludeGlobs,
       dot: false,
       onlyFiles: true,

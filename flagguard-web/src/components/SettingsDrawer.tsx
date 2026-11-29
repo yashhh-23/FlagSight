@@ -198,7 +198,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               placeholder="Paste Flagsmith Organisation API Key or Token"
             />
             <p className="text-[11px] text-slate-500">
-              Used by FlagGuard Engine to query features, environments, and multivariate configs.
+              Used by FlagSight Engine to query features, environments, and multivariate configs.
             </p>
           </div>
 
@@ -206,7 +206,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           <div className="space-y-1.5">
             <label htmlFor="settings-backend-url" className="flex items-center space-x-1.5 font-medium text-slate-300">
               <Server className="h-3.5 w-3.5 text-cyan-400" />
-              <span>FlagGuard API Engine URL</span>
+              <span>FlagSight API Engine URL</span>
             </label>
             <input
               id="settings-backend-url"
@@ -224,11 +224,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </p>
           </div>
 
-          {/* FlagGuard API Key */}
+          {/* FlagSight API Key */}
           <div className="space-y-1.5">
             <label htmlFor="settings-flagguard-api-key" className="flex items-center space-x-1.5 font-medium text-slate-300">
               <Key className="h-3.5 w-3.5 text-cyan-400" />
-              <span>FlagGuard API Key (optional)</span>
+              <span>FlagSight API Key (optional)</span>
             </label>
             <input
               id="settings-flagguard-api-key"

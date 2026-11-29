@@ -1,11 +1,13 @@
 'use client';
 
 import React, { useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import flagsmith from '@flagsmith/flagsmith';
 import { useFlagsmithOverride } from '@/hooks/useFlagsmithOverride';
 import { ShoppingCart, AlertCircle, Check, ArrowRight, Sliders } from 'lucide-react';
 
 export default function DemoStorePage() {
+  const searchParams = useSearchParams();
   useEffect(() => {
     let cancelled = false;
 
@@ -74,6 +76,10 @@ export default function DemoStorePage() {
   // --------------------------------------------------------------------------
   const darkModeV1 = useFlagsmithOverride('dark_mode_v1', true);
 
+  const isVariantA = searchParams.get('__fg_flag') === 'checkout_theme' && searchParams.get('__fg_val') === 'default';
+  const isVariantB = searchParams.get('__fg_flag') === 'checkout_theme' && searchParams.get('__fg_val') === 'bad_contrast';
+  const isZombieActive = searchParams.get('__fg_flag') === 'legacy_banner' && searchParams.get('__fg_val') === 'true';
+
   return (
     <div className={`min-h-screen p-6 transition-colors duration-200 ${
       darkModeV1.enabled ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'
@@ -84,13 +90,13 @@ export default function DemoStorePage() {
         <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center space-x-2 text-slate-400">
             <Sliders className="h-4 w-4 text-emerald-400" />
-            <span className="font-semibold text-slate-200">FlagGuard Test Bar:</span>
+            <span className="font-semibold text-slate-200">FlagSight Test Bar:</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <a
               href="?__fg_flag=checkout_theme&__fg_val=default"
               className={`px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
-                !isBadContrast ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                isVariantA ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40 font-semibold' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
               }`}
             >
               Variant A (Pass Contrast)
@@ -98,18 +104,18 @@ export default function DemoStorePage() {
             <a
               href="?__fg_flag=checkout_theme&__fg_val=bad_contrast"
               className={`px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
-                isBadContrast ? 'bg-amber-500/20 text-amber-400 border-amber-500/40' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                isVariantB ? 'bg-amber-500/20 text-amber-400 border-amber-500/40 font-semibold' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
               }`}
             >
               Variant B (Fail Contrast)
             </a>
             <a
-              href="?__fg_flag=legacy_banner&__fg_val=true"
+              href={isZombieActive ? "/" : "?__fg_flag=legacy_banner&__fg_val=true"}
               className={`px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
-                legacyBanner.enabled ? 'bg-red-500/20 text-red-400 border-red-500/40' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                isZombieActive ? 'bg-red-500/20 text-red-400 border-red-500/40 font-semibold' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
               }`}
             >
-              Zombie Banner ({legacyBanner.enabled ? 'Active' : 'Off'})
+              Zombie Banner ({isZombieActive ? 'Active' : 'Off'})
             </a>
           </div>
         </div>
@@ -133,7 +139,7 @@ export default function DemoStorePage() {
             </div>
             <div>
               <h1 className="text-xl font-bold">Acme Cloud Store</h1>
-              <p className="text-xs text-slate-400">Target App for FlagGuard Studio Verification</p>
+              <p className="text-xs text-slate-400">Target App for FlagSight Studio Verification</p>
             </div>
           </div>
           <div className="text-right">
@@ -217,7 +223,7 @@ export default function DemoStorePage() {
         <footer className={`text-center text-xs pt-4 border-t border-slate-800 ${
           darkModeV1.enabled ? 'text-slate-300' : 'text-slate-700'
         }`}>
-          Target App for FlagGuard Studio • Powered by Flagsmith Management & Flags API
+          Target App for FlagSight Studio • Powered by Flagsmith Management & Flags API
         </footer>
       </div>
     </div>

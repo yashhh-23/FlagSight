@@ -813,10 +813,10 @@ export default function DashboardPage() {
             <div className="space-y-2">
               <div className="inline-flex items-center space-x-2 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-full text-xs font-semibold text-emerald-400">
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>Track 03 • Open Source Track • Flagsmith Sponsor</span>
+                
               </div>
               <h1 className="text-2xl md:text-3xl font-black tracking-tight text-white">
-                FlagGuard Studio
+                FlagSight Studio
               </h1>
               <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
                 Automated feature flag observability for Flagsmith. Catch inaccessible UI variants before rollout with VariantLens and eliminate zombie/stale flag debt with FlagDrift Guardian.
